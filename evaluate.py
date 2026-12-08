@@ -100,13 +100,12 @@ def _value(c: float | Mapping) -> float:
 
 
 def decompose(c_dream: float | Mapping, c_real: float | Mapping, optimum: float | Mapping) -> dict:
-    """Split the controller's gap to the optimum: total = world_model + optimiser.
+    """Split the gap to the optimum into world-model and optimiser terms: total = world_model + optimiser.
 
-    c_dream: controller objective in the DreamMarket, c_real: the same controller in the
-    TrueMarket, optimum: the AC optimum objective. Each may be a float or an evaluate() dict.
-    - total       = c_real - optimum
-    - world_model = c_real - c_dream   (how wrong the dream is about this controller)
-    - optimiser   = c_dream - optimum  (how far the dream-trained controller is from optimal)
+    Each argument may be a float or an evaluate() dict (its "objective" is used).
+    - total       = c_dream - optimum
+    - world_model = c_dream - c_real
+    - optimiser   = c_real  - optimum
     """
     d, r, o = _value(c_dream), _value(c_real), _value(optimum)
-    return {"total": r - o, "world_model": r - d, "optimiser": d - o}
+    return {"total": d - o, "world_model": d - r, "optimiser": r - o}

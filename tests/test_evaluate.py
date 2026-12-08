@@ -137,10 +137,10 @@ def test_benchmarks_ac_beats_twap_and_synthetic_policies():
 
 
 def test_decompose_floats_and_dicts():
-    g = decompose(c_dream=105.0, c_real=112.0, optimum=100.0)
-    assert g == {"total": 12.0, "world_model": 7.0, "optimiser": 5.0}
-    assert g["total"] == pytest.approx(g["world_model"] + g["optimiser"])
-    g2 = decompose({"objective": 105.0}, {"objective": 112.0, "mean": 1.0}, 100.0)
+    g = decompose(110, 102, 100)
+    assert g == {"total": 10, "world_model": 8, "optimiser": 2}
+    assert g["world_model"] + g["optimiser"] == g["total"]
+    g2 = decompose({"objective": 110.0}, {"objective": 102.0, "mean": 1.0}, 100.0)
     assert g2 == g
 
 
