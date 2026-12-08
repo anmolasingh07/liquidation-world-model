@@ -1,0 +1,111 @@
+"""Policy evaluation on Markets with common random numbers, benchmarks and gap decomposition (see CONTRACT.md)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import Any, Protocol
+
+import numpy as np
+
+import ac
+from market import MarketParams, TrueMarket
+
+
+class Policy(Protocol):
+    def act(self, obs: np.ndarray) -> float: ...
+
+
+class StaticSchedule:
+    """Policy that follows a static holdings schedule x_0..x_N, whatever the price path."""
+
+    def __init__(self, params: MarketParams, holdings: np.ndarray):
+        self.params = params
+        self.holdings = ac._check(params, holdings)
+
+    def act(self, obs: np.ndarray) -> float:
+        p = self.params
+        k = p.N - int(round(obs[0] * p.N))
+        target = self.holdings[min(k + 1, p.N)]
+        return max(obs[1] * p.X - target, 0.0)
+
+
+def rollout(policy: Policy, market) -> tuple[np.ndarray, float]:
+    """Run one episode; returns realised holdings x_0..x_N and the episode cost."""
+    obs = market.reset()
+    x = [market.params.X]
+    done = False
+    while not done:
+        obs, _, done, info = market.step(policy.act(obs))
+        x.append(x[-1] - info["n_shares"])
+    return np.asarray(x, dtype=np.float64), float(info["cost"])
+
+
+def episode_costs(policy: Policy, market_factory: Callable[[], Any], n_paths: int) -> np.ndarray:
+    """Costs of n_paths episodes on one market from market_factory().
+
+    Every TrueMarket episode draws exactly N shocks, so path i sees the same shocks
+    for every policy: calling this with the same factory gives common random numbers.
+    """
+    if n_paths < 1:
+        raise ValueError("n_paths must be >= 1")
+    market = market_factory()
+    return np.array([rollout(policy, market)[1] for _ in range(n_paths)])
+
+
+def summarise(costs: np.ndarray, lam: float) -> dict:
+    mean = float(np.mean(costs))
+    var = float(np.var(costs, ddof=1))
+    return {"mean": mean, "var": var, "objective": mean + lam * var}
+
+
+def evaluate(policy: Policy, market_factory: Callable[[], Any], n_paths: int) -> dict:
+    """{"mean", "var" (ddof=1), "objective" = mean + lam * var} over n_paths episode costs."""
+    if n_paths < 2:
+        raise ValueError("n_paths must be >= 2 for a sample variance")
+    market = market_factory()
+    costs = episode_costs(policy, lambda: market, n_paths)
+    return summarise(costs, market.params.lam)
+
+
+def benchmark_policies(params: MarketParams) -> dict[str, StaticSchedule]:
+    return {
+        "twap": StaticSchedule(params, ac.twap_holdings(params)),
+        "ac": StaticSchedule(params, ac.optimal_holdings(params)),
+    }
+
+
+def compare(
+    policies: Mapping[str, Policy], market_factory: Callable[[], Any], n_paths: int
+) -> dict[str, dict]:
+    """evaluate() every policy on its own market_factory() market, so all share the same shocks."""
+    return {name: evaluate(pol, market_factory, n_paths) for name, pol in policies.items()}
+
+
+def benchmarks(
+    params: MarketParams | None = None, seed: int = 0, n_paths: int = 10_000
+) -> dict[str, dict]:
+    """TWAP and AC optimum evaluated on TrueMarket(params, seed) with common random numbers.
+
+    "ac" also carries "analytic", the closed-form AC objective (ac.objective).
+    """
+    p = params if params is not None else MarketParams()
+    res = compare(benchmark_policies(p), lambda: TrueMarket(p, seed=seed), n_paths)
+    res["twap"]["analytic"] = ac.objective(p, ac.twap_holdings(p))
+    res["ac"]["analytic"] = ac.objective(p, ac.optimal_holdings(p))
+    return res
+
+
+def _value(c: float | Mapping) -> float:
+    return float(c["objective"] if isinstance(c, Mapping) else c)
+
+
+def decompose(c_dream: float | Mapping, c_real: float | Mapping, optimum: float | Mapping) -> dict:
+    """Split the gap to the optimum into world-model and optimiser terms: total = world_model + optimiser.
+
+    Each argument may be a float or an evaluate() dict (its "objective" is used).
+    - total       = c_dream - optimum
+    - world_model = c_dream - c_real
+    - optimiser   = c_real  - optimum
+    """
+    d, r, o = _value(c_dream), _value(c_real), _value(optimum)
+    return {"total": d - o, "world_model": d - r, "optimiser": r - o}
