@@ -6,7 +6,7 @@ import pytest
 
 import collect
 
-from collect import SCHEMA, RandomPolicy, append_episodes, main, rollout
+from collect import SCHEMA, RandomPolicy, append_episodes, main, random_starts, rollout
 from market import MarketParams, TrueMarket
 
 ARROW_TYPES = {
@@ -25,7 +25,7 @@ ARROW_TYPES = {
 @pytest.fixture
 def buffer(tmp_path):
     path = tmp_path / "data" / "buffer.parquet"
-    main(n=50, path=path, seed=0)
+    main(n_rows=1000, path=path, seed=0)
     return path
 
 
@@ -40,20 +40,54 @@ def test_parquet_schema(buffer):
 def test_rows_and_episode_structure(buffer):
     p = MarketParams()
     df = pd.read_parquet(buffer)
-    assert len(df) == 50 * p.N
+    assert len(df) == 1000
     assert (df["source"] == "random").all()
+    lengths = df.groupby("episode_id").size()
+    assert set(lengths) == {1, 2}
     for _, ep in df.groupby("episode_id"):
-        assert ep["step"].tolist() == list(range(1, p.N + 1))
-        assert ep["done"].tolist() == [False] * (p.N - 1) + [True]
-        assert ep["n_shares"].sum() == pytest.approx(p.X)
-        np.testing.assert_allclose(ep["t_left_frac"], (p.N - np.arange(p.N)) / p.N)
-        assert ep["x_left_frac"].iloc[0] == 1.0 and ep["last_return"].iloc[0] == 0.0
+        L = len(ep)
+        steps_left = round(ep["t_left_frac"].iloc[0] * p.N)
+        first = p.N - steps_left + 1
+        assert L == min(steps_left, 2)
+        assert ep["step"].tolist() == list(range(first, first + L))
+        assert ep["done"].tolist() == [k == p.N for k in range(first, first + L)]
+        x0 = ep["x_left_frac"].iloc[0]
+        assert 0.0 < x0 <= 1.0
+        if steps_left == p.N:
+            assert ep["last_return"].iloc[0] == 0.0
+        if ep["done"].iloc[-1]:
+            assert ep["n_shares"].sum() == pytest.approx(x0 * p.X)
+        np.testing.assert_allclose(ep["t_left_frac"], (steps_left - np.arange(L)) / p.N)
         # obs before step k+1 is consistent with step k's transition
         x_next = ep["x_left_frac"].to_numpy()[:-1] - ep["n_shares"].to_numpy()[:-1] / p.X
         np.testing.assert_allclose(ep["x_left_frac"].to_numpy()[1:], x_next, atol=1e-12)
         S_prev = p.S0 + np.concatenate([[0.0], np.cumsum(ep["dS"].to_numpy())[:-1]])
         np.testing.assert_allclose(ep["last_return"].to_numpy()[1:], ep["dS"].to_numpy()[:-1] / S_prev[:-1])
         np.testing.assert_allclose(ep["fill_price"], S_prev - p.eta * ep["n_shares"] / p.tau)
+
+
+def test_random_starts():
+    p = MarketParams()
+    starts = random_starts(5003, p, seed=0, max_steps=2)
+    assert sum(min(s, 2) for _, s, _ in starts) == 5003
+    xs, steps, rets = (np.array(v) for v in zip(*starts))
+    assert xs.min() > 0.0 and xs.max() <= 1.0
+    assert steps.min() >= 1 and steps.max() <= p.N
+    assert set(steps[:-1]) == set(range(1, p.N + 1))
+    assert (rets[steps == p.N] == 0.0).all()
+    mid = rets[steps < p.N]
+    assert abs(mid.mean()) < 4 * p.sigma / p.S0 / np.sqrt(len(mid))
+    assert np.std(mid) == pytest.approx(p.sigma * np.sqrt(p.tau) / p.S0, rel=0.05)
+    assert random_starts(5003, p, seed=0, max_steps=2) == starts
+    assert sum(s for _, s, _ in random_starts(777, p, seed=1)) == 777
+
+
+def test_midday_first_row_return(buffer):
+    p = MarketParams()
+    df = pd.read_parquet(buffer)
+    first = df.groupby("episode_id").head(1)
+    mid = first[first["t_left_frac"] < 1.0]
+    assert (mid["last_return"] != 0.0).all()
 
 
 def test_random_policy_caps(buffer):
@@ -90,12 +124,14 @@ def test_append_episodes_continues_ids(buffer):
     new = append_episodes(RandomPolicy(seed=1), 5, "twap", buffer)
     after = pd.read_parquet(buffer)
     assert len(after) == len(before) + len(new)
-    assert sorted(new["episode_id"].unique()) == list(range(50, 55))
+    first = int(before["episode_id"].max()) + 1
+    assert sorted(new["episode_id"].unique()) == list(range(first, first + 5))
     assert (after["episode_id"].iloc[: len(before)] == before["episode_id"]).all()
     assert set(after["source"]) == {"random", "twap"}
     assert dict(after.dtypes.astype(str)) == SCHEMA
     # fresh noise by default: new episodes do not replay episode 0's price path
-    assert not np.allclose(new[new["episode_id"] == 50]["dS"], before[before["episode_id"] == 0]["dS"])
+    ep0 = before[before["episode_id"] == 0]["dS"].to_numpy()
+    assert not np.allclose(new[new["episode_id"] == first]["dS"].to_numpy()[: len(ep0)], ep0)
 
 
 def test_append_creates_buffer(tmp_path):
@@ -105,8 +141,8 @@ def test_append_creates_buffer(tmp_path):
 
 
 def test_deterministic(tmp_path):
-    a = main(n=10, path=tmp_path / "a.parquet", seed=4)
-    b = main(n=10, path=tmp_path / "b.parquet", seed=4)
+    a = main(n_rows=300, path=tmp_path / "a.parquet", seed=4)
+    b = main(n_rows=300, path=tmp_path / "b.parquet", seed=4)
     pd.testing.assert_frame_equal(a, b)
 
 
@@ -124,7 +160,7 @@ def test_main_uses_distinct_policy_and_market_seeds(tmp_path, monkeypatch):
     seeds = {}
     monkeypatch.setattr(collect, "RandomPolicy", lambda p, seed: seeds.setdefault("policy", seed) and RandomPolicy(p, seed))
     monkeypatch.setattr(collect, "TrueMarket", lambda p, seed: seeds.setdefault("market", seed) and TrueMarket(p, seed))
-    main(n=1, path=tmp_path / "b.parquet", seed=0)
+    main(n_rows=20, path=tmp_path / "b.parquet", seed=0)
     assert seeds["policy"] != seeds["market"]
 
 
@@ -136,7 +172,7 @@ def test_failed_write_keeps_old_buffer(buffer, monkeypatch):
 
     monkeypatch.setattr(pd.DataFrame, "to_parquet", boom)
     with pytest.raises(OSError):
-        main(n=3, path=buffer)
+        main(n_rows=30, path=buffer)
     with pytest.raises(OSError):
         append_episodes(RandomPolicy(seed=1), 3, "random", buffer)
     monkeypatch.undo()

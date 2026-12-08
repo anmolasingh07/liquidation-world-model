@@ -43,13 +43,20 @@ class RandomPolicy:
 
 
 @torch.inference_mode()
-def rollout(policy, market, n: int, source: str, start_id: int = 0) -> pd.DataFrame:
-    """Run `n` episodes of `policy` on `market`; one row per step, episode ids from `start_id`."""
+def rollout(
+    policy, market, n: int, source: str, start_id: int = 0, starts=None, max_steps: int | None = None
+) -> pd.DataFrame:
+    """Run `n` episodes of `policy` on `market`; one row per step, episode ids from `start_id`.
+
+    `starts`, if given, is a length-`n` sequence of `market.reset` argument tuples, e.g. `(x_frac, steps_left, last_return)`.
+    `max_steps`, if given, stops recording an episode after that many steps (its last row then has `done = False`).
+    """
     cols = {c: [] for c in SCHEMA}
     for e in range(n):
-        obs = market.reset()
-        done = False
-        while not done:
+        obs = market.reset() if starts is None else market.reset(*starts[e])
+        done, steps = False, 0
+        while not done and (max_steps is None or steps < max_steps):
+            steps += 1
             next_obs, fill_price, done, info = market.step(policy.act(obs))
             cols["episode_id"].append(start_id + e)
             cols["step"].append(info["step"])
@@ -97,12 +104,38 @@ def _write(df: pd.DataFrame, path: Path) -> None:
     os.replace(tmp, path)
 
 
-def main(n: int = 2000, path: str | os.PathLike = BUFFER_PATH, seed: int = 0) -> pd.DataFrame:
-    """Write a fresh buffer of `n` random-policy episodes, replacing any existing one."""
+def random_starts(n_rows: int, params: MarketParams, seed: int, max_steps: int | None = None) -> list[tuple[float, int, float]]:
+    """Episode starts `(x_frac ~ U(0, 1], steps_left ~ U{1..N}, last_return)` for `TrueMarket.reset`.
+
+    Mid-day starts (`steps_left < N`) draw `last_return = sigma * sqrt(tau) * z / S0`, `z ~ N(0, 1)`, the true one-step
+    return from `S0` without impact; full-day starts keep 0. Each episode records `min(steps_left, max_steps)` rows;
+    the total is exactly `n_rows` (the last episode is shortened to fit)."""
+    p = params
+    rng = np.random.default_rng(seed)
+    cap = p.N if max_steps is None else max_steps
+    starts, total = [], 0
+    while total < n_rows:
+        steps_left = int(rng.integers(1, p.N + 1))
+        x_frac = 1.0 - float(rng.uniform())
+        z = float(rng.standard_normal())
+        if total + min(steps_left, cap) > n_rows:
+            steps_left = n_rows - total
+        last_return = 0.0 if steps_left == p.N else p.sigma * np.sqrt(p.tau) * z / p.S0
+        starts.append((x_frac, steps_left, last_return))
+        total += min(steps_left, cap)
+    return starts
+
+
+def main(n_rows: int = 500_000, path: str | os.PathLike = BUFFER_PATH, seed: int = 0, max_steps: int = 2) -> pd.DataFrame:
+    """Write a fresh buffer of exactly `n_rows` random-policy rows, replacing any existing one. Each episode starts
+    from `random_starts` (inventory fraction in (0, 1], steps left in [1, N]) and records at most `max_steps` steps;
+    the forced sale only happens if the episode reaches the last step within them."""
     params = MarketParams()
-    policy_seed, market_seed = (int(s) for s in np.random.SeedSequence(seed).generate_state(2))
+    policy_seed, market_seed, start_seed = (int(s) for s in np.random.SeedSequence(seed).generate_state(3))
+    starts = random_starts(n_rows, params, start_seed, max_steps=max_steps)
     policy = RandomPolicy(params, seed=policy_seed)
-    df = rollout(policy, TrueMarket(params, seed=market_seed), n, "random")
+    market = TrueMarket(params, seed=market_seed)
+    df = rollout(policy, market, len(starts), "random", starts=starts, max_steps=max_steps)
     _write(df, Path(path))
     return df
 

@@ -4,7 +4,7 @@ Source of truth for all interfaces in this repo. Changing anything here must be
 called out in the PR title. Python 3.12. Seeds are explicit everywhere; there is
 no hidden global RNG state. Runs on CPU or torch `"mps"`; no CUDA assumptions.
 
-Status: **implemented** = `market.py`, `ac.py`, `world_model.py` (`WorldModel`, `Ensemble`, `DreamMarket`), `evaluate.py`, `controller.py`. Everything else is **specified
+Status: **implemented** = `market.py`, `ac.py`, `collect.py`, `world_model.py` (`WorldModel`, `Ensemble`, `DreamMarket`), `evaluate.py`, `controller.py`. Everything else is **specified
 only** and must follow this contract when it is built.
 
 ## Conventions
@@ -45,22 +45,28 @@ fill_k = S_{k-1} - eta * v_k
 S_k    = S_{k-1} + sigma * sqrt(tau) * xi_k - tau * gamma * v_k
 ```
 
-- `reset() -> obs`: starts a new episode (`k = 0`, `S = S0`, `x = X`). The RNG is
+- `reset(x_frac: float = 1.0, steps_left: int | None = None, last_return: float = 0.0) -> obs`: starts a new
+  episode with `k = N - steps_left`, `S = S0`, `x = x_frac * X` and the given `last_return` (`steps_left = None`
+  means `N`).
+  The defaults give the full-day episode (`k = 0`, `x = X`) exactly. Raises `ValueError` unless
+  `0 <= x_frac <= 1` and `steps_left` is an integer in `[1, N]`. `reset` draws no randomness. The RNG is
   **not** reseeded, so consecutive episodes are independent and the whole
-  sequence is reproducible from `seed`.
+  sequence is reproducible from `seed`. The episode runs `steps_left` steps.
 - `step(n_shares: float) -> (obs, fill_price, done, info)`:
   - `n_shares` is clipped to `[0, x_left]`.
   - On the final step (`k == N`) all remaining shares are sold regardless of `n_shares`.
   - `fill_price: float` = `fill_k` above. `done: bool` is `True` after step `N`.
   - `info: dict` has `n_shares` (executed, after clipping/forcing), `dS = S_k - S_{k-1}`,
-    `S = S_k`, `step = k`; when `done`, also `cost` = implementation shortfall of the episode.
+    `S = S_k`, `step = k`; when `done`, also `cost` = implementation shortfall of the episode,
+    `x_start * S0 - sum n_k * fill_k` with `x_start = x_frac * X` (`X * S0 - ...` for a default `reset`).
   - Calling `step` after `done` raises `RuntimeError`.
 - `obs`: `np.ndarray`, shape `(3,)`, `float64`:
   `[t_left_frac, x_left_frac, last_return]` where
   `t_left_frac = (N - k) / N`, `x_left_frac = x_k / X`,
   `last_return = dS_k / S_{k-1}` (0.0 right after `reset`).
 
-Any object with this `reset` / `step` / `obs` interface is a **Market**.
+Any object with this `reset` / `step` / `obs` interface is a **Market**. Only `TrueMarket.reset` takes the
+mid-day start arguments; `DreamMarket.reset()` and the batched markets' `reset()` always start a full-day episode.
 
 ### Batched markets
 
@@ -101,7 +107,7 @@ One row per market step (transition). Written/read with pandas + pyarrow.
 | column        | dtype   | meaning |
 |---------------|---------|---------|
 | `episode_id`  | int64   | unique per episode within a buffer |
-| `step`        | int32   | `k`, 1..N (the step that produced this row) |
+| `step`        | int32   | `k`, 1..N (the step that produced this row); a mid-day episode starts at `N - steps_left + 1` |
 | `t_left_frac` | float64 | obs **before** the step |
 | `x_left_frac` | float64 | obs **before** the step |
 | `last_return` | float64 | obs **before** the step |
@@ -111,8 +117,27 @@ One row per market step (transition). Written/read with pandas + pyarrow.
 | `done`        | bool    | `done` returned by `step` |
 | `source`      | string  | who generated the row, e.g. `"true"`, `"dream"`, `"twap"`, `"ac"`, `"random"`, `"controller"` |
 
-The obs after the step is the next row's obs within the same episode; for the
-final row it is `[0, 0, dS / S_{N-1}]`.
+The obs after the step is the next row's obs within the same episode; for a `done` row it is
+`[0, 0, dS / S_{N-1}]`. An episode may stop without a `done` row (e.g. `collect.main` records at most
+`max_steps` steps); its last row's next obs is `[t_left_frac - 1/N, x_left_frac - n_shares / X, dS / S_{k-1}]`.
+
+### `collect.py`
+
+- `RandomPolicy(params=None, seed=0, max_frac=0.10)`: `act(obs)` sells `min(U(0, 2 * x_left / steps_left), max_frac * X)`.
+- `rollout(policy, market, n, source, start_id=0, starts=None, max_steps=None) -> DataFrame`: `n` episodes in the
+  buffer schema; `starts`, if given, is a length-`n` sequence of `market.reset` argument tuples. `max_steps`, if
+  given, stops recording each episode after that many steps.
+- `append_episodes(policy, n, source, path="data/buffer.parquet", params=None, seed=None) -> DataFrame`: appends
+  `n` full-day `TrueMarket` episodes; ids continue from the buffer's max; `seed=None` uses the first new id.
+- `random_starts(n_rows, params, seed, max_steps=None) -> list[(x_frac, steps_left, last_return)]`:
+  `x_frac ~ U(0, 1]`, `steps_left ~ U{1..N}`; mid-day starts (`steps_left < N`) get
+  `last_return = sigma * sqrt(tau) * z / S0`, `z ~ N(0, 1)` (the true one-step return from `S0` without impact),
+  full-day starts get 0. Recorded lengths `min(steps_left, max_steps)` sum to exactly `n_rows` (the last episode is
+  shortened to fit).
+- `main(n_rows=500_000, path="data/buffer.parquet", seed=0, max_steps=2)` (`python collect.py`): writes
+  `data/buffer.parquet` with exactly `n_rows` `source="random"` rows of `RandomPolicy` on `TrueMarket`, each episode
+  started from `random_starts` and recorded for at most `max_steps` steps. The forced final sale only appears
+  when an episode reaches step `N` within them. Policy, market and start seeds come from `SeedSequence(seed).generate_state(3)`.
 
 ## `world_model.py` (implemented)
 
@@ -123,7 +148,8 @@ Learns `p(dS, fill_price | obs, n_shares)` from buffer data. MLP on
 diagonal Gaussian over `(dS, fill_price - S_{k-1})`, trained on Gaussian NLL. The fill head is
 relative to the pre-trade mid `S_{k-1}` because `obs` carries no price level; `fit` rebuilds
 `S_{k-1}` per episode as `params.S0 + sum of earlier dS`, so every episode in the buffer must contain
-steps `1..k` contiguously.
+contiguous steps starting from `S = S0` (true for full-day episodes and for mid-day `TrueMarket.reset(x_frac, steps_left)`
+starts, whose first step is `N - steps_left + 1`).
 
 - `fit(df: pandas.DataFrame) -> WorldModel`: train on rows matching the buffer schema; returns `self`.
 - `sample(obs: np.ndarray, n_shares: float, temperature: float, S_prev: float) -> (dS: float, fill_price: float)`:
@@ -206,7 +232,7 @@ member)`. Temperature scales only the member's deviation from the ensemble mean,
 
 ### Common random numbers
 
-`TrueMarket` draws exactly one `xi_k` per step and every episode has `N` steps, so
+`TrueMarket` draws exactly one `xi_k` per step and every episode started by a default `reset()` has `N` steps, so
 markets built by the same seeded factory give episode `i` the same shocks for every
 policy. Every helper below that takes a `market_factory` calls it once per policy, so
 comparisons between policies use common random numbers.
