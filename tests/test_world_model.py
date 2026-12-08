@@ -133,6 +133,10 @@ def test_ensemble(params, small_buffer, tmp_path):
     out_of_range = ens.disagreement(np.array([0.5, 0.5, 0.2]), 5 * params.X)
     assert np.all(out_of_range > d)
 
+    mix_mean, mix_var = ens.predict(obs, n, params.S0)
+    member_vars = ens.predict_members(obs, n, params.S0)[1][:, 0]
+    np.testing.assert_allclose(mix_var[0], member_vars.mean(0) + member_means.var(0))
+    assert np.all(mix_var > 0)
     assert ens.sample(obs, n, 0.0, params.S0) == pytest.approx(tuple(member_means.mean(0)))
     path = tmp_path / "ens.pt"
     ens.save(path)

@@ -214,7 +214,7 @@ class Ensemble:
         """Moments of the uniform mixture over members, each of shape `(B, 2)`."""
         means, vars_ = self.predict_members(obs, n_shares, S_prev)
         mean = means.mean(0)
-        return mean, (vars_ + means**2).mean(0) - mean**2
+        return mean, vars_.mean(0) + means.var(0)
 
     def disagreement(self, obs: np.ndarray, n_shares) -> np.ndarray:
         """Std across member means for `(dS, fill_price)`: shape `(2,)` for a single obs, `(B, 2)` for a batch.
