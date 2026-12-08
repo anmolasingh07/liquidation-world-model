@@ -8,25 +8,10 @@ from typing import Callable
 import cma
 import numpy as np
 
+from ac import objective, optimal_holdings
 from controller import Controller
+from evaluate import benchmark_policies, compare, evaluate, rollout
 from market import MarketParams, TrueMarket
-
-
-def rollout_costs(policy, market, n_paths: int) -> np.ndarray:
-    costs = np.empty(n_paths)
-    for i in range(n_paths):
-        obs, done = market.reset(), False
-        while not done:
-            obs, _, done, info = market.step(policy.act(obs))
-        costs[i] = info["cost"]
-    return costs
-
-
-def evaluate(policy, market_factory: Callable[[], object], n_paths: int) -> dict:
-    market = market_factory()
-    costs = rollout_costs(policy, market, n_paths)
-    mean, var = float(np.mean(costs)), float(np.var(costs, ddof=1))
-    return {"mean": mean, "var": var, "objective": mean + market.params.lam * var}
 
 
 def train(
@@ -54,10 +39,12 @@ def train(
     rng = np.random.default_rng(seed)
     x0 = np.zeros(Controller.n_params)
     x0[-1] = init_bias
+    cma_rng = np.random.default_rng(rng.integers(2**63))
     es = cma.CMAEvolutionStrategy(
         x0,
         sigma0,
-        {"popsize": popsize, "seed": int(rng.integers(1, 2**31 - 1)), "verbose": -9},
+        # Own sampler, so CMA-ES neither reseeds nor draws from NumPy's global RNG.
+        {"popsize": popsize, "randn": lambda *shape: cma_rng.standard_normal(shape), "verbose": -9},
     )
     history, means = [], []
     for _ in range(generations):
@@ -77,18 +64,7 @@ def train(
     return Controller.from_params(theta, X=params.X), history
 
 
-def holdings(policy, params: MarketParams) -> np.ndarray:
-    """Holdings path of a policy that ignores `last_return` (the path is then deterministic)."""
-    m = TrueMarket(params, seed=0)
-    obs, x, done = m.reset(), [params.X], False
-    while not done:
-        obs, _, done, _ = m.step(policy.act(obs))
-        x.append(m.x)
-    return np.array(x)
-
-
 def main() -> None:
-    from ac import objective, optimal_holdings
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--generations", type=int, default=300)
@@ -99,8 +75,11 @@ def main() -> None:
     ctrl, _ = train(lambda s: TrueMarket(p, seed=s), p, generations=args.generations, seed=args.seed, verbose=True)
     np.save(args.out, ctrl.theta)
     ac_obj = objective(p, optimal_holdings(p))
-    c_obj = objective(p, holdings(ctrl, p))
+    c_obj = objective(p, rollout(ctrl, TrueMarket(p))[0])
     print(f"C_real objective {c_obj:.1f}  AC optimum {ac_obj:.1f}  gap {100 * (c_obj / ac_obj - 1):.3f}%")
+    mc = compare({"c_real": ctrl, **benchmark_policies(p)}, lambda: TrueMarket(p, seed=args.seed + 1), 20_000)
+    for name, r in mc.items():
+        print(f"{name:7s} evaluate objective {r['objective']:.1f}")
 
 
 if __name__ == "__main__":
