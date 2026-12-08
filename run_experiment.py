@@ -204,6 +204,14 @@ def risk_check(R: dict, buf: pd.DataFrame) -> dict:
     return out
 
 
+def model_files(R: dict) -> dict:
+    return {"m_main": "m_main", "m_all": "m_all", **{f"iter{e['round']}": f"m_iter{e['round']}" for e in R["step5"]}}
+
+
+def model_hashes(R: dict) -> dict:
+    return {k: hashlib.sha256((MODELS / f"{f}.pt").read_bytes()).hexdigest() for k, f in model_files(R).items()}
+
+
 def plot_data(R: dict, buf: pd.DataFrame) -> dict:
     """The data behind every plot / table: buffer scatter sample, impact curves of every model, holdings curves."""
     df = buf.sort_values(["episode_id", "step"], kind="stable").reset_index(drop=True)
@@ -214,13 +222,13 @@ def plot_data(R: dict, buf: pd.DataFrame) -> dict:
                "n_frac": (s["n_shares"] / P.X).tolist(), "dS": s["dS"].tolist(),
                "fill_minus_mid": (s["fill_price"].to_numpy() - S_prev[idx]).tolist(), "done": s["done"].tolist(),
                "x_left_frac": s["x_left_frac"].tolist(), "t_left_frac": s["t_left_frac"].tolist()}
-    names = {"m_main": "m_main", "m_all": "m_all", **{f"iter{e['round']}": f"m_iter{e['round']}" for e in R["step5"]}}
+    names = model_files(R)
     curves = {k: {c: v.tolist() for c, v in impact_curves(Ensemble.load(MODELS / f"{f}.pt"), P, max_frac=0.5, n_points=51).items()}
               for k, f in names.items()}
     holdings = {"AC": ac.optimal_holdings(P).tolist(), "TWAP": ac.twap_holdings(P).tolist(),
                 **{k: v["holdings"] for k, v in R["controllers"].items()}}
     return {"buffer_scatter": {"source": str(BUFFER), "seed": SEEDS["scatter"], "n": N_SCATTER, "rows": scatter},
-            "impact_curves": curves, "holdings": holdings, "t": (np.arange(P.N + 1) * P.tau).tolist()}
+            "impact_curves": curves, "model_sha256": model_hashes(R), "holdings": holdings, "t": (np.arange(P.N + 1) * P.tau).tolist()}
 
 
 def fit_ensemble(df: pd.DataFrame, path: Path) -> Ensemble:
@@ -314,6 +322,9 @@ def main() -> None:
     MODELS, CTRLS, ITER_BUFFER = OUT / "models", OUT / "controllers", OUT / "buffer_iter.parquet"
     if args.report_only:
         R = json.loads((OUT / "results.json").read_text())
+        saved = R.get("plot_data", {}).get("model_sha256")
+        if saved is not None and saved != model_hashes(R):
+            raise SystemExit(f"{MODELS} no longer holds the models behind {OUT / 'results.json'}; rerun the experiment")
         buf = pd.read_parquet(BUFFER)
         R["risk_check"] = risk_check(R, buf)
         R["plot_data"] = plot_data(R, buf)

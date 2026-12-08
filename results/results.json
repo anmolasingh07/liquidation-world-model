@@ -21881,6 +21881,13 @@
     ]
    }
   },
+  "model_sha256": {
+   "m_main": "ff182dc921989e1ac5052b7633aa25fe1dc7b7e0ac09d5a39ee495f71eec3126",
+   "m_all": "e9597da1dfd3b74306d51dae0e3594f190e178cce6030d1be4173781ca868af9",
+   "iter1": "42f068047e39c83ca211e4cb79ae5a681110f01672b8a91a83d256fd3c4c2ee4",
+   "iter2": "fdf79d1ebbf858abf7c82047b7e636ab4190f5d93add4c760a5205af2983cfa3",
+   "iter3": "05beb0874aeb46e78293736741e02a90c85072ee5f083de2fc1885c6468e5a7e"
+  },
   "holdings": {
    "AC": [
     100000.0,
