@@ -79,6 +79,8 @@ def impact_curves(
     """
     p = params if params is not None else MarketParams()
     o = np.array([1.0, 1.0, 0.0]) if obs is None else np.asarray(obs, dtype=np.float64)
+    if max_frac > o[1] + 1e-12 or o[0] * p.N < 1.5:
+        raise ValueError("obs must hold >= max_frac * X shares and not be the final (forced-sale) step")
     n = np.linspace(0.0, max_frac * p.X, n_points)
     pred = np.array([world_model.sample(o, float(ni), 0.0) for ni in n])
     dS0, fill0 = world_model.sample(o, 0.0, 0.0)

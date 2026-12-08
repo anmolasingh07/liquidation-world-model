@@ -86,3 +86,13 @@ def test_plot_cost_distributions(tmp_path):
     ax = fig.get_axes()[0]
     assert len(ax.patches) == 60
     assert len(ax.get_lines()) == 2
+
+
+def test_impact_curves_rejects_infeasible_obs():
+    wm = LinearWorldModel(P)
+    with pytest.raises(ValueError):
+        impact_curves(wm, P, obs=np.array([0.5, 0.3, 0.0]))
+    with pytest.raises(ValueError):
+        impact_curves(wm, P, obs=np.array([1.0 / P.N, 1.0, 0.0]))
+    c = impact_curves(wm, P, obs=np.array([0.5, 0.6, 0.0]))
+    np.testing.assert_allclose(c["temporary_learned"], c["temporary_true"], atol=1e-12)
