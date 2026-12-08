@@ -43,8 +43,8 @@ def trades(holdings: np.ndarray) -> np.ndarray:
 
 def _check(params: MarketParams, holdings: np.ndarray) -> np.ndarray:
     x = np.asarray(holdings, dtype=np.float64)
-    if x.shape != (params.N + 1,) or not np.isclose(x[0], params.X) or not np.isclose(x[-1], 0.0):
-        raise ValueError("holdings must have length N+1 with x_0 = X and x_N = 0")
+    if x.shape != (params.N + 1,) or not np.all(np.isfinite(x)) or not np.isclose(x[0], params.X) or not np.isclose(x[-1], 0.0):
+        raise ValueError("holdings must be finite with length N+1, x_0 = X and x_N = 0")
     if np.any(np.diff(x) > 0):
         raise ValueError("holdings must be non-increasing (TrueMarket only sells)")
     return x

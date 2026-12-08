@@ -85,6 +85,10 @@ def test_rejects_increasing_holdings(params):
         expected_cost(params, y)
     with pytest.raises(ValueError):
         cost_variance(params, y)
+    z = twap_holdings(params)
+    z[5] = np.nan
+    with pytest.raises(ValueError):
+        expected_cost(params, z)
 
 
 def test_expected_cost_matches_ac_form(params):
