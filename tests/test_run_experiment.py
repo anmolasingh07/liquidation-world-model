@@ -84,3 +84,11 @@ def test_done_row_audit_matches_true_market_formulas():
         assert a[tag]["fill_resid_maxabs"] < 1e-9
         assert abs(a[tag]["dS_resid_mean"]) < 4 * a[tag]["dS_resid_se"]
     assert a["done_true"]["n_equals_remaining"]
+
+
+def test_mean_se():
+    from run_experiment import mean_se
+
+    d = mean_se([1.0, 2.0, 3.0, 4.0])
+    assert d["mean"] == 2.5 and d["n"] == 4
+    assert d["se"] == pytest.approx(np.std([1, 2, 3, 4], ddof=1) / 2)

@@ -231,8 +231,8 @@ def plot_data(R: dict, buf: pd.DataFrame) -> dict:
             "impact_curves": curves, "model_sha256": model_hashes(R), "holdings": holdings, "t": (np.arange(P.N + 1) * P.tau).tolist()}
 
 
-def fit_ensemble(df: pd.DataFrame, path: Path) -> Ensemble:
-    ens = Ensemble(K=K, params=P, seed=SEEDS["world_model"]).fit(df)
+def fit_ensemble(df: pd.DataFrame, path: Path, seed: int | None = None) -> Ensemble:
+    ens = Ensemble(K=K, params=P, seed=SEEDS["world_model"] if seed is None else seed).fit(df)
     ens.save(path)
     return ens
 
@@ -272,7 +272,7 @@ def run_job(spec: dict) -> dict:
         beta = spec.get("beta", 0.0)
         mode = spec.get("mode", "variance")
         factory = lambda s: PenalisedDreamMarket(ens, spec["temperature"], beta, seed=s, mode=mode)
-    ctrl, history = train(factory, P, generations=spec["generations"], seed=SEEDS["train"])
+    ctrl, history = train(factory, P, generations=spec["generations"], seed=spec.get("train_seed", SEEDS["train"]))
     res = {"spec": spec, "theta": ctrl.theta.tolist(), "final_best_fitness": history[-1]}
     n_eval = spec["n_eval"]
     res["real"] = evaluate(ctrl, true_factory, n_eval)
@@ -296,6 +296,113 @@ def ctrl_of(res: dict) -> Controller:
     return Controller.from_params(np.asarray(res["theta"]), X=P.X)
 
 
+# ---- seed study: every listed comparison repeated with independent training seeds ----------------
+STUDY_SEEDS = [0, 1, 2, 3, 4]
+SEED_OFFSET = 1000  # chain s collects / explores with the step-5 seeds + SEED_OFFSET * s
+STUDY = {  # config -> (model, temperature, beta, mode); every one is scored on the same CRN TrueMarket paths
+    "variance_T0.1": ("m_main", 0.1, 0.0, "variance"), "variance_T1.0": ("m_main", 1.0, 0.0, "variance"),
+    **{f"epistemic_T{t}": ("m_main", t, 0.0, "epistemic") for t in TEMPERATURES},
+    "epistemic_T1.0_beta0.5": ("m_main", 1.0, 0.5, "epistemic"),
+    "m_all_epistemic_T1.0": ("m_all", 1.0, 0.0, "epistemic"),
+}
+SEED0_NAMES = {"variance_T0.1": "dream_T0.1", "variance_T1.0": "dream_T1.0",
+               **{f"epistemic_T{t}": f"epi_T{t}" for t in TEMPERATURES}}  # seed 0 reuses the main run's controllers
+
+
+def study_dirs(s: int) -> tuple[Path, Path]:
+    """(models, controllers) of seed `s`; seed 0 is the main run itself."""
+    if s == 0:
+        return MODELS, CTRLS
+    d = OUT / "seeds" / f"s{s}"
+    return d / "models", d / "controllers"
+
+
+def dream_spec(name: str, model: Path, temp: float, beta: float, mode: str, generations: int, ctrls: Path,
+               n_eval: int, train_seed: int = 0) -> dict:
+    spec = {"name": name, "market": "dream", "model": str(model), "temperature": temp, "beta": beta, "mode": mode,
+            "generations": generations, "model_sha256": hashlib.sha256(Path(model).read_bytes()).hexdigest(),
+            "cache_dir": str(ctrls), "n_eval": n_eval}
+    return spec if train_seed == SEEDS["train"] else spec | {"train_seed": train_seed}
+
+
+def fit_job(args: tuple[str, int, str]) -> str:
+    torch.set_num_threads(1)
+    which, s, path = args
+    buf = pd.read_parquet(BUFFER)
+    fit_ensemble(buf if which == "m_all" else buf[~buf["done"]], Path(path), seed=s)
+    return path
+
+
+def loop_chain(args: tuple[int, str, str, str, int, int, int]) -> list[dict]:
+    """Seed `s`'s step-5 chain: round 0 = beta 0.5 (variance, T = 1) on M_main_s, then 3 explore/refit/retrain rounds."""
+    torch.set_num_threads(1)
+    s, models, ctrls, buffer, generations, n_eval, n_episodes = args
+    models, ctrls = Path(models), Path(ctrls)
+    spec = lambda name, model: dream_spec(name, model, 1.0, 0.5, "variance", generations, ctrls, n_eval, s)
+    out = [run_job(spec("pen_beta0.5", models / "m_main.pt"))]
+    shutil.copyfile(BUFFER, buffer)
+    for k in range(1, N_ROUNDS + 1):
+        explorer = ExplorePolicy(ctrl_of(out[-1]), SEEDS["iter_explore"][k - 1] + SEED_OFFSET * s)
+        append_episodes(explorer, n_episodes, f"iter_{k}", buffer, P, seed=SEEDS["iter_collect"][k - 1] + SEED_OFFSET * s)
+        df = pd.read_parquet(buffer)
+        fit_ensemble(df[~df["done"]], models / f"m_iter{k}.pt", seed=s)
+        out.append(run_job(spec(f"iter{k}_T1.0_beta0.5", models / f"m_iter{k}.pt")))
+    return out
+
+
+def mean_se(x) -> dict:
+    x = np.asarray(x, dtype=float)
+    return {"mean": float(x.mean()), "se": float(x.std(ddof=1) / np.sqrt(len(x))), "n": len(x)}
+
+
+def seed_study(R: dict, workers: int) -> dict:
+    """World_model gap (real(dream controller) - real(C_real), both of seed s) per config and seed, mean ± SE
+    across seeds, and paired-by-seed differences flagged at 2 SE."""
+    G, n_eval, n_ep = R["generations"], R["n_eval"], R["n_iter_episodes"]
+    for s in STUDY_SEEDS[1:]:
+        for d in study_dirs(s):
+            d.mkdir(parents=True, exist_ok=True)
+    with ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as pool:
+        fits = [pool.submit(fit_job, (w, s, str(study_dirs(s)[0] / f"{w}.pt")))
+                for s in STUDY_SEEDS[1:] for w in ("m_main", "m_all") if not (study_dirs(s)[0] / f"{w}.pt").exists()]
+        [f.result() for f in fits]
+        chains = {s: pool.submit(loop_chain, (s, str(study_dirs(s)[0]), str(study_dirs(s)[1]),
+                                              str(OUT / "seeds" / f"s{s}" / "buffer_iter.parquet"), G, n_eval, n_ep))
+                  for s in STUDY_SEEDS[1:]}
+        jobs = {}
+        for s in STUDY_SEEDS:
+            models, ctrls = study_dirs(s)
+            jobs[(s, "c_real")] = {"name": "c_real", "market": "true", "generations": G, "cache_dir": str(ctrls), "n_eval": n_eval}
+            if s:
+                jobs[(s, "c_real")]["train_seed"] = s
+            for cfg, (m, t, b, mode) in STUDY.items():
+                name = SEED0_NAMES.get(cfg, cfg) if s == 0 else cfg
+                jobs[(s, cfg)] = dream_spec(name, models / f"{m}.pt", t, b, mode, G, ctrls, n_eval, s)
+        futs = {k: pool.submit(run_job, spec) for k, spec in jobs.items()}
+        res = {k: f.result() for k, f in futs.items()}
+        loops = {s: f.result() for s, f in chains.items()}
+    real = lambda r: r["real"]["objective"]
+    gaps = {cfg: [real(res[(s, cfg)]) - real(res[(s, "c_real")]) for s in STUDY_SEEDS] for cfg in STUDY}
+    seed0_loop = [R["step4"]["0.5"]["world_model"], *[e["b05"]["world_model"] for e in R["step5"]]]
+    for k in range(N_ROUNDS + 1):
+        gaps[f"loop_round{k}"] = [seed0_loop[k], *[real(loops[s][k]) - real(res[(s, "c_real")]) for s in STUDY_SEEDS[1:]]]
+    pairs = [("variance_T0.1", "variance_T1.0"), ("variance_T0.1", "epistemic_T0.1"), ("variance_T1.0", "epistemic_T1.0"),
+             *[(f"epistemic_T{a}", f"epistemic_T{b}") for i, a in enumerate(TEMPERATURES) for b in TEMPERATURES[i + 1:]],
+             ("epistemic_T1.0", "epistemic_T1.0_beta0.5"), ("epistemic_T1.0", "m_all_epistemic_T1.0"),
+             *[("loop_round0", f"loop_round{k}") for k in range(1, N_ROUNDS + 1)],
+             *[(f"loop_round{k}", f"loop_round{k + 1}") for k in range(1, N_ROUNDS)]]
+    comps = []
+    for a, b in pairs:
+        d = mean_se(np.subtract(gaps[b], gaps[a]))
+        comps.append({"a": a, "b": b, "diff_b_minus_a": d["mean"], "se": d["se"], "significant_2se": abs(d["mean"]) > 2 * d["se"]})
+    summary = {}
+    for cfg, g in gaps.items():
+        summary[cfg] = mean_se(g) | {"gt_zero_2se": bool(mean_se(g)["mean"] > 2 * mean_se(g)["se"])}
+    return {"seeds": STUDY_SEEDS, "seed_offset_collect_explore": SEED_OFFSET, "gaps": gaps, "summary": summary,
+            "comparisons": comps, "c_real": [real(res[(s, "c_real")]) for s in STUDY_SEEDS],
+            "real": {cfg: [real(res[(s, cfg)]) for s in STUDY_SEEDS] for cfg in STUDY}}
+
+
 # ---- markdown ------------------------------------------------------------------------------------
 def table(header: list[str], rows: list[list]) -> str:
     fmt = lambda v: f"{v:,.1f}" if isinstance(v, float) else str(v)
@@ -316,10 +423,19 @@ def main() -> None:
     ap.add_argument("--out", default="results", help="output dir (change only for smoke tests)")
     ap.add_argument("--n-eval", type=int, default=N_EVAL)
     ap.add_argument("--iter-episodes", type=int, default=N_ITER_EPISODES)
+    ap.add_argument("--seed-study", action="store_true", help="add the 5-seed study to an existing results.json")
     ap.add_argument("--report-only", action="store_true", help="rebuild results.json plot data and results.md from results.json")
     args = ap.parse_args()
     OUT = Path(args.out)
     MODELS, CTRLS, ITER_BUFFER = OUT / "models", OUT / "controllers", OUT / "buffer_iter.parquet"
+    if args.seed_study:
+        R = json.loads((OUT / "results.json").read_text())
+        t0 = time.time()
+        R["seed_study"] = seed_study(R, args.workers)
+        R["seed_study"]["wall_seconds"] = time.time() - t0
+        (OUT / "results.json").write_text(json.dumps(R, indent=1))
+        write_markdown(R)
+        return
     if args.report_only:
         R = json.loads((OUT / "results.json").read_text())
         saved = R.get("plot_data", {}).get("model_sha256")
@@ -476,8 +592,12 @@ def write_markdown(R: dict) -> None:
         "",
         "## Conclusions",
         "",
+        "Points 1-2 are diagnostics of the data and models. Points 3-7 compare single controllers trained with seed 0. "
+        "Points 8-9 say which comparisons hold across 5 training seeds.",
+        "",
         *conclusions(R),
         "",
+        *seed_section(R),
         "## Benchmarks",
         "",
         table(["policy", "real objective", "E[IS]", "lam*Var[IS]", "analytic objective", "max trade %X"], [
@@ -613,6 +733,41 @@ def write_markdown(R: dict) -> None:
     (OUT / "results.md").write_text("\n".join(md))
 
 
+STUDY_LABELS = {"variance_T0.1": "variance T=0.1 (M_main)", "variance_T1.0": "variance T=1.0 (M_main)",
+                **{f"epistemic_T{t}": f"epistemic T={t} (M_main)" for t in TEMPERATURES},
+                "epistemic_T1.0_beta0.5": "epistemic T=1.0, beta=0.5 (M_main)", "m_all_epistemic_T1.0": "epistemic T=1.0 (M_all)",
+                **{f"loop_round{k}": f"loop round {k} (variance T=1.0, beta=0.5)" for k in range(N_ROUNDS + 1)}}
+
+
+def seed_section(R: dict) -> list[str]:
+    if "seed_study" not in R:
+        return []
+    S = R["seed_study"]
+    pm = lambda d: f"{d['mean']:,.0f} ± {d['se']:,.0f}"
+    cr = mean_se(S["c_real"])
+    return [
+        f"## Seed study: world_model gap over {len(S['seeds'])} independent training seeds",
+        "",
+        f"Seed s (s = {', '.join(map(str, S['seeds']))}) refits M_main / M_all / every loop model with world-model seed s, "
+        "trains every controller (C_real included) with CMA-ES seed s, and runs its own step-5 chain with collection / "
+        f"exploration seeds = the step-5 seeds + {S['seed_offset_collect_explore']} * s. Seed 0 is the main run above. "
+        f"All scoring is on the same {R['n_eval']:,} CRN TrueMarket paths. world_model gap = real(controller_s) - "
+        f"real(C_real_s); C_real real objective over seeds: {pm(cr)}. Values are mean ± SE across seeds (SE = std / sqrt(n)).",
+        "",
+        table(["config", *[f"seed {s}" for s in S["seeds"]], "mean ± SE", "> 0 at 2 SE"],
+              [[STUDY_LABELS[c], *[f"{g:,.0f}" for g in S["gaps"][c]], pm(S["summary"][c]),
+                "yes" if S["summary"][c]["gt_zero_2se"] else "no"] for c in S["gaps"]]),
+        "",
+        "Paired-by-seed differences (gap of B minus gap of A, same seed), significant when |mean| > 2 SE:",
+        "",
+        table(["A", "B", "B - A (mean ± SE)", "significant at 2 SE", "seeds with B < A"],
+              [[STUDY_LABELS[c["a"]], STUDY_LABELS[c["b"]], f"{c['diff_b_minus_a']:,.0f} ± {c['se']:,.0f}",
+                "**yes**" if c["significant_2se"] else "no",
+                f"{sum(b < a for a, b in zip(S['gaps'][c['a']], S['gaps'][c['b']]))}/{len(S['seeds'])}"] for c in S["comparisons"]]),
+        "",
+    ]
+
+
 def conclusions(R: dict) -> list[str]:
     f = lambda v: f"{v:,.0f}"
     s2, se2, rc, a, b = R["step2"], R["step2_epistemic"], R["risk_check"], R["done_audit"], R["bench"]
@@ -666,8 +821,42 @@ def conclusions(R: dict) -> list[str]:
         f"real {f(R['step6']['m_all']['real_mean'])}). Its gamma is not significant (point 2), and the done rows are recorded "
         "correctly (point 1), so neither explains this. The mechanism is untested.",
         "",
-        "Caveat: each controller is one CMA-ES run (seed 0); run-to-run training noise was not measured, so differences "
-        "of a few hundred $ between controllers should not be over-read.",
+        *seed_conclusion(R),
+    ]
+
+
+def seed_conclusion(R: dict) -> list[str]:
+    if "seed_study" not in R:
+        return ["Caveat: each controller is one CMA-ES run (seed 0); run-to-run training noise was not measured, so "
+                "differences of a few hundred $ between controllers should not be over-read."]
+    S = R["seed_study"]
+    lab = lambda c: STUDY_LABELS[c]
+    pos = [c for c, d in S["summary"].items() if d["gt_zero_2se"]]
+    sig = [c for c in S["comparisons"] if c["significant_2se"]]
+    non = [c for c in S["comparisons"] if not c["significant_2se"]]
+    g, sm = S["gaps"], S["summary"]
+    v01, v10, e01 = g["variance_T0.1"], g["variance_T1.0"], g["epistemic_T0.1"]
+    above = sum(a > b for a, b in zip(v01, v10))
+    epi = [c for c in S["comparisons"] if c["a"].startswith("epistemic_T") and c["b"].startswith("epistemic_T")
+           and "beta" not in c["b"]]
+    by = {(c["a"], c["b"]): c for c in S["comparisons"]}
+    pmc = lambda a, b: f"{by[(a, b)]['diff_b_minus_a']:+,.0f} ± {by[(a, b)]['se']:,.0f}"
+    return [
+        f"8. **Seed study ({len(S['seeds'])} independent training seeds; points 3-7 above are seed 0 only).** "
+        f"Variance-mode T = 0.1 gaps are {', '.join(f'{v:,.0f}' for v in v01)} (mean {sm['variance_T0.1']['mean']:,.0f} ± "
+        f"{sm['variance_T0.1']['se']:,.0f}). Seed 0's {v01[0]:,.0f} is an outlier, but the gap is larger than T = 1.0's "
+        f"in {above}/{len(v01)} seeds. The paired difference ({pmc('variance_T0.1', 'variance_T1.0')} for T = 1.0) is not "
+        f"significant at 2 SE because of that heavy tail. The same holds against epistemic T = 0.1 "
+        f"({pmc('variance_T0.1', 'epistemic_T0.1')}). "
+        f"In epistemic mode no pair of temperatures differs at 2 SE "
+        f"({sum(c['significant_2se'] for c in epi)}/{len(epi)} significant; all gaps {min(sm[f'epistemic_T{t}']['mean'] for t in TEMPERATURES):,.0f}-"
+        f"{max(sm[f'epistemic_T{t}']['mean'] for t in TEMPERATURES):,.0f} on average). Neither beta = 0.5 "
+        f"({pmc('epistemic_T1.0', 'epistemic_T1.0_beta0.5')}) nor M_all ({pmc('epistemic_T1.0', 'm_all_epistemic_T1.0')}) "
+        f"changes the epistemic T = 1.0 gap significantly, so the seed-0 differences in points 5 and 7 are not established.",
+        "9. **Significant at 2 SE** (paired by seed): "
+        + ("; ".join(f"{lab(c['b'])} vs {lab(c['a'])}: {c['diff_b_minus_a']:+,.0f} ± {c['se']:,.0f}" for c in sig) or "none")
+        + f". All other {len(non)} comparisons are within 2 SE. world_model gap > 0 at 2 SE: "
+        + (", ".join(f"{lab(c)} ({sm[c]['mean']:,.0f} ± {sm[c]['se']:,.0f})" for c in pos) or "none") + ".",
     ]
 
 
