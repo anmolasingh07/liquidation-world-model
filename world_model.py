@@ -308,6 +308,32 @@ class Ensemble:
         draw = means[idx, rows] + np.sqrt(temperature * vars_[idx, rows]) * z
         return draw[:, 0], draw[:, 1]
 
+    # ---- epistemic dream mode: one member per episode, T scales its deviation from the ensemble mean ----
+    def sample_epistemic(self, obs: np.ndarray, n_shares: float, temperature: float, S_prev: float, member: int):
+        """Draw `(dS, fill_price)` = ensemble mean + T * (member mean - ensemble mean) + member std * N(0, 1)."""
+        _require_S_prev(S_prev)
+        means, vars_ = self.predict_members(obs, n_shares, S_prev)
+        mean = means[:, 0].mean(0)
+        draw = mean + temperature * (means[member, 0] - mean) + np.sqrt(vars_[member, 0]) * self.rng.standard_normal(2)
+        return float(draw[0]), float(draw[1])
+
+    def epistemic_noise(self, n_episodes: int, N: int) -> tuple[np.ndarray, np.ndarray]:
+        """The draws of `n_episodes` epistemic DreamMarket episodes: `(member (n_episodes,), z (n_episodes, N, 2))`."""
+        idx, z = np.empty(n_episodes, dtype=np.int64), np.empty((n_episodes, N, 2))
+        for e in range(n_episodes):
+            idx[e] = self.rng.integers(self.K)
+            for k in range(N):
+                z[e, k] = self.rng.standard_normal(2)
+        return idx, z
+
+    def sample_batch_epistemic(self, obs: np.ndarray, n_shares, temperature: float, S_prev, member: np.ndarray, z: np.ndarray):
+        """Batched `sample_epistemic` with pre-drawn `member (B,)` and `z (B, 2)`."""
+        means, vars_ = self.predict_members_stacked(obs, n_shares, S_prev)
+        rows = np.arange(means.shape[1])
+        mean = means.mean(0)
+        draw = mean + temperature * (means[member, rows] - mean) + np.sqrt(vars_[member, rows]) * z
+        return draw[:, 0], draw[:, 1]
+
     def save(self, path: str | os.PathLike) -> None:
         torch.save(
             {
@@ -331,11 +357,26 @@ class Ensemble:
         return ens
 
 
+DREAM_MODES = ("variance", "epistemic")
+
+
+def _check_mode(world_model, mode: str) -> None:
+    if mode not in DREAM_MODES:
+        raise ValueError(f"mode must be one of {DREAM_MODES}")
+    if mode == "epistemic" and not isinstance(world_model, Ensemble):
+        raise ValueError("epistemic mode needs an Ensemble")
+
+
 class DreamMarket:
     """A Market (same interface as TrueMarket) whose dS and fill_price come from `world_model.sample`.
 
     `seed` reseeds the world model's sampling RNG, so a factory building DreamMarkets with a fixed seed
     reproduces the same paths.
+
+    `mode="variance"` (default): every step samples `world_model.sample(..., temperature)` (temperature scales the
+    predicted variance). `mode="epistemic"` (Ensemble only): each episode draws one member at its first step;
+    temperature scales that member's mean deviation from the ensemble mean, and the noise keeps the member's
+    learned variance (temperature has no effect on price risk).
     """
 
     def __init__(
@@ -344,11 +385,14 @@ class DreamMarket:
         temperature: float,
         params: MarketParams | None = None,
         seed: int = 0,
+        mode: str = "variance",
     ):
+        _check_mode(world_model, mode)
         self.world_model = world_model
         self.temperature = temperature
         self.params = params if params is not None else world_model.params
         self.seed = seed
+        self.mode = mode
         world_model.rng = np.random.default_rng(seed)
         self.reset()
 
@@ -370,11 +414,16 @@ class DreamMarket:
         if self.k >= p.N:
             raise RuntimeError("episode is done; call reset()")
         obs = self._obs()
+        if self.mode == "epistemic" and self.k == 0:
+            self.member = int(self.world_model.rng.integers(self.world_model.K))
         self.k += 1
         done = self.k == p.N
         n = self.x if done else float(np.clip(n_shares, 0.0, self.x))
         S_prev = self.S
-        dS, fill_price = self.world_model.sample(obs, n, self.temperature, S_prev=S_prev)
+        if self.mode == "epistemic":
+            dS, fill_price = self.world_model.sample_epistemic(obs, n, self.temperature, S_prev, self.member)
+        else:
+            dS, fill_price = self.world_model.sample(obs, n, self.temperature, S_prev=S_prev)
         self.S = S_prev + dS
         self.x -= n
         self.last_return = dS / S_prev
@@ -386,7 +435,7 @@ class DreamMarket:
 
     def batch(self, n_copies: int, n_rollouts: int) -> BatchDreamMarket:
         """`n_copies` fresh copies of this market (as constructed), each running `n_rollouts` episodes, stepped together."""
-        return BatchDreamMarket(self.world_model, self.temperature, self.params, self.seed, n_rollouts, n_copies)
+        return BatchDreamMarket(self.world_model, self.temperature, self.params, self.seed, n_rollouts, n_copies, self.mode)
 
 
 class BatchDreamMarket:
@@ -401,9 +450,11 @@ class BatchDreamMarket:
     """
 
     def __init__(self, world_model, temperature: float, params: MarketParams | None = None, seed: int = 0,
-                 n_rollouts: int = 1, n_copies: int = 1):
+                 n_rollouts: int = 1, n_copies: int = 1, mode: str = "variance"):
         if temperature < 0:
             raise ValueError("temperature must be >= 0")
+        _check_mode(world_model, mode)
+        self.mode = mode
         self.world_model = world_model
         self.temperature = temperature
         self.params = params if params is not None else world_model.params
@@ -411,7 +462,10 @@ class BatchDreamMarket:
         self.n_rollouts, self.n_copies = n_rollouts, n_copies
         self.B = n_rollouts * n_copies
         world_model.rng = np.random.default_rng(seed)
-        self.noise = world_model.batch_noise(n_rollouts * self.params.N, temperature)
+        if mode == "epistemic":
+            self.noise = world_model.epistemic_noise(n_rollouts, self.params.N)
+        else:
+            self.noise = world_model.batch_noise(n_rollouts * self.params.N, temperature)
         self._episode = np.tile(np.arange(n_rollouts), n_copies)
         self.reset()
 
@@ -429,6 +483,9 @@ class BatchDreamMarket:
         return np.column_stack([np.full(self.B, (p.N - self.k) / p.N), self.x / p.X, self.last_return])
 
     def _noise_rows(self):
+        if self.mode == "epistemic":
+            idx, z = self.noise
+            return idx[self._episode], z[self._episode, self.k - 1]
         j = self._episode * self.params.N + (self.k - 1)
         if self.noise is None:
             return None
@@ -443,7 +500,10 @@ class BatchDreamMarket:
         done = self.k == p.N
         n = self.x.copy() if done else np.clip(np.asarray(n_shares, dtype=np.float64), 0.0, self.x)
         S_prev = self.S
-        dS, fill_price = self.world_model.sample_batch(obs, n, self.temperature, S_prev, self._noise_rows())
+        if self.mode == "epistemic":
+            dS, fill_price = self.world_model.sample_batch_epistemic(obs, n, self.temperature, S_prev, *self._noise_rows())
+        else:
+            dS, fill_price = self.world_model.sample_batch(obs, n, self.temperature, S_prev, self._noise_rows())
         self.S = S_prev + dS
         self.x = self.x - n
         self.last_return = dS / S_prev

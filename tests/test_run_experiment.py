@@ -6,7 +6,7 @@ from collect import RandomPolicy, rollout as collect_rollout
 from controller import Controller
 from evaluate import evaluate
 from market import MarketParams, TrueMarket
-from run_experiment import PenalisedDreamMarket, impact_slopes
+from run_experiment import ExplorePolicy, PenalisedDreamMarket, done_row_audit, impact_slopes
 from world_model import DreamMarket, Ensemble
 
 P = MarketParams()
@@ -65,3 +65,22 @@ def test_batched_penalised_matches_unbatched(ens):
     expected = episode_costs(Controller.from_params(th), lambda: PenalisedDreamMarket(ens, 1.0, 2.0, seed=3), 4)
     got = batch_rollout(ControllerBatch(th, 4), PenalisedDreamMarket(ens, 1.0, 2.0, seed=3).batch(1, 4))[1]
     np.testing.assert_allclose(got, expected, rtol=1e-5)
+
+
+def test_explore_policy_scales_trades_and_caps_at_remaining():
+    obs = np.array([0.5, 0.3, 0.0])
+    ex = ExplorePolicy(_Twap(), seed=4, X=P.X)
+    acts = np.array([ex.act(obs) for _ in range(500)])
+    base = _Twap().act(obs)
+    assert acts.min() >= 0.5 * base and acts.max() <= 1.5 * base
+    big = ExplorePolicy(type("All", (), {"act": lambda self, o: 10 * o[1] * P.X})(), seed=4, X=P.X)
+    assert big.act(obs) == pytest.approx(0.3 * P.X)
+
+
+def test_done_row_audit_matches_true_market_formulas():
+    df = collect_rollout(RandomPolicy(P, seed=0), TrueMarket(P, seed=1), 200, "random")
+    a = done_row_audit(df)
+    for tag in ("done_false", "done_true"):
+        assert a[tag]["fill_resid_maxabs"] < 1e-9
+        assert abs(a[tag]["dS_resid_mean"]) < 4 * a[tag]["dS_resid_se"]
+    assert a["done_true"]["n_equals_remaining"]

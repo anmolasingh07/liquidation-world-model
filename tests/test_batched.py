@@ -93,3 +93,24 @@ def test_train_batched_matches_unbatched_on_true_market():
     b, hb = train(f, P, generations=3, popsize=8, n_rollouts=4, seed=1, batched=False)
     np.testing.assert_allclose(ha, hb, rtol=RTOL)
     np.testing.assert_allclose(a.theta, b.theta, rtol=RTOL)
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.5, 1.5])
+def test_batch_epistemic_dream_market_matches_dream_market(ens, thetas, temperature):
+    expected = unbatched_costs(thetas, lambda: DreamMarket(ens, temperature, seed=5, mode="epistemic"))
+    m = DreamMarket(ens, temperature, seed=5, mode="epistemic")
+    costs = batch_rollout(ControllerBatch(thetas, R, X=P.X), m.batch(C, R))[1]
+    np.testing.assert_allclose(costs, expected, rtol=RTOL)
+
+
+def test_epistemic_mode_uses_one_member_per_episode_and_learned_variance(ens):
+    m = DreamMarket(ens, 1.0, seed=3, mode="epistemic")
+    obs, S = m.reset(), m.S
+    _, fill, _, info = m.step(1000.0)
+    means, vars_ = ens.predict_members(obs, 1000.0, S)
+    ens.rng = np.random.default_rng(3)
+    member, z = ens.rng.integers(ens.K), ens.rng.standard_normal(2)
+    expected = means[member, 0] + np.sqrt(vars_[member, 0]) * z
+    np.testing.assert_allclose([info["dS"], fill], expected, rtol=1e-12)
+    with pytest.raises(ValueError):
+        DreamMarket(ens.members[0], 1.0, mode="epistemic")

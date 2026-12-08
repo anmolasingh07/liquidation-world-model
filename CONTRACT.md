@@ -145,7 +145,7 @@ steps `1..k` contiguously.
   shape `(2,)` for a single obs, `(B, 2)` for a batch.
 - `predict_members(obs, n_shares, S_prev) -> (means, vars)`: each shape `(K, B, 2)`.
 
-### `DreamMarket(world_model: WorldModel | Ensemble, temperature: float, params: MarketParams | None = None, seed: int = 0)`
+### `DreamMarket(world_model: WorldModel | Ensemble, temperature: float, params: MarketParams | None = None, seed: int = 0, mode: str = "variance")`
 
 Same interface and semantics as `TrueMarket` (`reset`, `step`, `obs`, clipping,
 forced final sale, `info` keys, `cost` on `done`), except `dS` and
@@ -153,6 +153,12 @@ forced final sale, `info` keys, `cost` on `done`), except `dS` and
 dream market tracks its own `S`, `x`, `k` and computes `obs` exactly as `TrueMarket` does.
 `params` defaults to `world_model.params`. Construction reseeds `world_model.rng` with `seed`, so a
 factory building DreamMarkets with a fixed seed reproduces the same paths.
+
+`mode="variance"` (default, the behaviour above): each step calls `world_model.sample(..., temperature)`.
+`mode="epistemic"` (Ensemble only, else `ValueError`): at each episode's first step draw one member `i` from
+`world_model.rng`; every step returns `mean + temperature * (mean_i - mean) + sqrt(var_i) * z`, `z ~ N(0, I_2)` from
+`world_model.rng` (`mean` = average member mean), via `Ensemble.sample_epistemic(obs, n_shares, temperature, S_prev,
+member)`. Temperature scales only the member's deviation from the ensemble mean, never the learned noise.
 
 ### Batched world-model path
 
@@ -162,7 +168,9 @@ factory building DreamMarkets with a fixed seed reproduces the same paths.
   `sample` using pre-drawn noise rows. `Ensemble.sample_batch` uses one stacked forward pass of all `K` members.
 - `Ensemble.predict_members_stacked(obs, n_shares, S_prev) -> (means, vars)`, each `(K, B, 2)`: `predict_members` in
   one stacked forward pass under `torch.inference_mode()`. `Ensemble.disagreement_batch(obs, n_shares) -> (B, 2)`.
-- `BatchDreamMarket(world_model, temperature, params=None, seed=0, n_rollouts=1, n_copies=1)`: see *Batched markets*.
+- `Ensemble.epistemic_noise(n_episodes, N) -> (member (n_episodes,), z (n_episodes, N, 2))` and
+  `Ensemble.sample_batch_epistemic(obs, n_shares, temperature, S_prev, member (B,), z (B, 2))`: batched epistemic mode.
+- `BatchDreamMarket(world_model, temperature, params=None, seed=0, n_rollouts=1, n_copies=1, mode="variance")`: see *Batched markets*.
   Construction reseeds `world_model.rng` with `seed` and consumes the draws of `n_rollouts` episodes, leaving it in
   the state the unbatched episodes would.
 

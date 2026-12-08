@@ -37,7 +37,7 @@ from evaluate import StaticSchedule, batch_evaluate, decompose, evaluate, rollou
 from market import MarketParams, TrueMarket
 from plots import impact_curves, plot_holdings, plot_impact_curve
 from train import train
-from world_model import BatchDreamMarket, DreamMarket, Ensemble
+from world_model import OBS_COLS, BatchDreamMarket, DreamMarket, Ensemble
 
 # ---- fixed seeds ---------------------------------------------------------------------------------
 SEEDS = {
@@ -47,13 +47,18 @@ SEEDS = {
     "eval_dream": 2,  # DreamMarket seed for dream objectives
     "holdings_plot": 1,  # TrueMarket seed for plotted rollouts (controllers ignore last_return anyway)
     "iter_collect": [101, 102, 103],  # TrueMarket seeds for append_episodes in iterative rounds 1..3
+    "iter_explore": [201, 202, 203],  # exploration-noise seeds of the collector in rounds 1..3
+    "bootstrap": 3,  # episode resampling for the bootstrap standard errors of the learned slopes
+    "scatter": 4,  # row sample of the buffer saved as plot data
 }
+N_SCATTER = 2000
 K = 5
 TEMPERATURES = [0.1, 0.5, 1.0, 1.5]
 BETAS = [0.0, 0.5, 2.0]
 N_EVAL = 20_000
 N_ITER_EPISODES = 500
 N_ROUNDS = 3
+N_BOOT = 30
 
 P = MarketParams()
 BUFFER = Path("data/buffer.parquet")
@@ -72,10 +77,10 @@ class PenalisedDreamMarket:
     Minimising cost + penalty == maximising reward - beta * disagreement. beta = 0 is exactly DreamMarket.
     """
 
-    def __init__(self, ensemble: Ensemble, temperature: float, beta: float, seed: int = 0):
+    def __init__(self, ensemble: Ensemble, temperature: float, beta: float, seed: int = 0, mode: str = "variance"):
         self.ensemble = ensemble
         self.beta = beta
-        self.inner = DreamMarket(ensemble, temperature, seed=seed)
+        self.inner = DreamMarket(ensemble, temperature, seed=seed, mode=mode)
         self.params = self.inner.params
 
     def reset(self) -> np.ndarray:
@@ -94,16 +99,19 @@ class PenalisedDreamMarket:
         return self.obs, fill, done, info
 
     def batch(self, n_copies: int, n_rollouts: int) -> BatchPenalisedDreamMarket:
-        return BatchPenalisedDreamMarket(self.ensemble, self.inner.temperature, self.beta, self.inner.seed, n_rollouts, n_copies)
+        return BatchPenalisedDreamMarket(
+            self.ensemble, self.inner.temperature, self.beta, self.inner.seed, n_rollouts, n_copies, self.inner.mode
+        )
 
 
 class BatchPenalisedDreamMarket:
     """Vectorised PenalisedDreamMarket on top of BatchDreamMarket (disagreement from one stacked forward pass)."""
 
-    def __init__(self, ensemble: Ensemble, temperature: float, beta: float, seed: int = 0, n_rollouts: int = 1, n_copies: int = 1):
+    def __init__(self, ensemble: Ensemble, temperature: float, beta: float, seed: int = 0, n_rollouts: int = 1,
+                 n_copies: int = 1, mode: str = "variance"):
         self.ensemble = ensemble
         self.beta = beta
-        self.inner = BatchDreamMarket(ensemble, temperature, seed=seed, n_rollouts=n_rollouts, n_copies=n_copies)
+        self.inner = BatchDreamMarket(ensemble, temperature, seed=seed, n_rollouts=n_rollouts, n_copies=n_copies, mode=mode)
         self.params = self.inner.params
 
     def reset(self) -> np.ndarray:
@@ -123,6 +131,98 @@ class BatchPenalisedDreamMarket:
 
 
 # ---- helpers -------------------------------------------------------------------------------------
+class ExplorePolicy:
+    """`policy`'s trade times uniform(0.5, 1.5) (own seeded RNG), capped at the remaining shares."""
+
+    def __init__(self, policy, seed: int, X: float = P.X):
+        self.policy, self.X = policy, X
+        self.rng = np.random.default_rng(seed)
+
+    def act(self, obs: np.ndarray) -> float:
+        return float(min(self.policy.act(obs) * self.rng.uniform(0.5, 1.5), obs[1] * self.X))
+
+
+# ---- diagnostics ---------------------------------------------------------------------------------
+def learned_sigma(ens: Ensemble, df: pd.DataFrame) -> dict:
+    """Mean predicted std of dS over the rows of `df` (sqrt(tau) = 1): mixture (aleatoric + epistemic) and aleatoric."""
+    means, vars_ = ens.predict_members_stacked(df[OBS_COLS].to_numpy(), df["n_shares"].to_numpy(), np.full(len(df), P.S0))
+    return {"total": float(np.sqrt(vars_[..., 0].mean(0) + means[..., 0].var(0)).mean()),
+            "aleatoric": float(np.sqrt(vars_[..., 0].mean(0)).mean())}
+
+
+def boot_slopes(args: tuple[pd.DataFrame, int]) -> dict:
+    """Impact slopes of an Ensemble fit on bootstrap replicate `j` (episodes resampled with replacement)."""
+    torch.set_num_threads(1)
+    df, j = args
+    rows_by_episode = df.groupby("episode_id").indices
+    episodes = np.array(list(rows_by_episode))
+    boot = np.random.default_rng([SEEDS["bootstrap"], j]).choice(episodes, size=len(episodes), replace=True)
+    rows = [rows_by_episode[e] for e in boot]
+    part = df.iloc[np.concatenate(rows)].copy()
+    part["episode_id"] = np.repeat(np.arange(len(boot), dtype=np.int64), [len(r) for r in rows])
+    return impact_slopes(Ensemble(K=K, params=P, seed=SEEDS["world_model"]).fit(part))
+
+
+def boot_se(futs: list) -> dict:
+    reps = [f.result() for f in futs]
+    return {k: float(np.std([r[k] for r in reps], ddof=1)) for k in reps[0]}
+
+
+def done_row_audit(buf: pd.DataFrame) -> dict:
+    """Residuals of the recorded dS and fill_price against TrueMarket's formulas, by done flag."""
+    df = buf.sort_values(["episode_id", "step"], kind="stable")
+    S_prev = P.S0 + df.groupby("episode_id")["dS"].cumsum().to_numpy() - df["dS"].to_numpy()
+    n, done = df["n_shares"].to_numpy(), df["done"].to_numpy()
+    r_dS = df["dS"].to_numpy() + P.tau * P.gamma * n / P.tau  # = sigma * sqrt(tau) * xi
+    r_fill = df["fill_price"].to_numpy() - (S_prev - P.eta * n / P.tau)  # = 0
+    out = {}
+    for tag, m in (("done_false", ~done), ("done_true", done)):
+        out[tag] = {"rows": int(m.sum()), "dS_resid_mean": float(r_dS[m].mean()), "dS_resid_se": float(r_dS[m].std(ddof=1) / np.sqrt(m.sum())),
+                    "dS_resid_std": float(r_dS[m].std(ddof=1)), "fill_resid_mean": float(r_fill[m].mean()),
+                    "fill_resid_maxabs": float(np.abs(r_fill[m]).max()), "n_frac_mean": float(n[m].mean() / P.X),
+                    "n_frac_max": float(n[m].max() / P.X)}
+    out["done_true"]["n_equals_remaining"] = bool(np.allclose(n[done], df["x_left_frac"].to_numpy()[done] * P.X))
+    return out
+
+
+def risk_check(R: dict, buf: pd.DataFrame) -> dict:
+    """Variance-mode T = 0.1 / 1.5 controllers re-scored in the T = 1.0 dream (true price-risk scale), plus how
+    far into the back-loaded region the done == False buffer reaches."""
+    ens, out = Ensemble.load(MODELS / "m_main.pt"), {}
+    for T in TEMPERATURES[0], TEMPERATURES[-1]:
+        theta = R["controllers"][f"dream_T{T}"]["theta"]
+        r = batch_evaluate(ControllerBatch(np.asarray(theta), R["n_eval"], X=P.X),
+                           DreamMarket(ens, 1.0, seed=SEEDS["eval_dream"]).batch(1, R["n_eval"]))
+        h = np.asarray(R["controllers"][f"dream_T{T}"]["holdings"]) / P.X
+        out[str(T)] = {"dream_T1_mean": r["mean"], "dream_T1_lamvar": P.lam * r["var"], "dream_T1_objective": r["objective"],
+                       "holdings_frac_step10": float(h[10]), "holdings_frac_step14": float(h[14])}
+    nt = buf[~buf["done"]]
+    late = nt["t_left_frac"] <= 0.4 + 1e-9
+    out["buffer"] = {"max_x_left_frac_t_left_le_0.4": float(nt.loc[late, "x_left_frac"].max()),
+                     "rows_x_left_gt_0.8_t_left_le_0.4": int((late & (nt["x_left_frac"] > 0.8)).sum())}
+    out["ac_holdings_frac_step10"] = float(ac.optimal_holdings(P)[10] / P.X)
+    return out
+
+
+def plot_data(R: dict, buf: pd.DataFrame) -> dict:
+    """The data behind every plot / table: buffer scatter sample, impact curves of every model, holdings curves."""
+    df = buf.sort_values(["episode_id", "step"], kind="stable").reset_index(drop=True)
+    S_prev = P.S0 + df.groupby("episode_id")["dS"].cumsum().to_numpy() - df["dS"].to_numpy()
+    idx = np.sort(np.random.default_rng(SEEDS["scatter"]).choice(len(df), N_SCATTER, replace=False))
+    s = df.iloc[idx]
+    scatter = {"episode_id": s["episode_id"].tolist(), "step": s["step"].tolist(), "n_shares": s["n_shares"].tolist(),
+               "n_frac": (s["n_shares"] / P.X).tolist(), "dS": s["dS"].tolist(),
+               "fill_minus_mid": (s["fill_price"].to_numpy() - S_prev[idx]).tolist(), "done": s["done"].tolist(),
+               "x_left_frac": s["x_left_frac"].tolist(), "t_left_frac": s["t_left_frac"].tolist()}
+    names = {"m_main": "m_main", "m_all": "m_all", **{f"iter{e['round']}": f"m_iter{e['round']}" for e in R["step5"]}}
+    curves = {k: {c: v.tolist() for c, v in impact_curves(Ensemble.load(MODELS / f"{f}.pt"), P, max_frac=0.5, n_points=51).items()}
+              for k, f in names.items()}
+    holdings = {"AC": ac.optimal_holdings(P).tolist(), "TWAP": ac.twap_holdings(P).tolist(),
+                **{k: v["holdings"] for k, v in R["controllers"].items()}}
+    return {"buffer_scatter": {"source": str(BUFFER), "seed": SEEDS["scatter"], "n": N_SCATTER, "rows": scatter},
+            "impact_curves": curves, "holdings": holdings, "t": (np.arange(P.N + 1) * P.tau).tolist()}
+
+
 def fit_ensemble(df: pd.DataFrame, path: Path) -> Ensemble:
     ens = Ensemble(K=K, params=P, seed=SEEDS["world_model"]).fit(df)
     ens.save(path)
@@ -162,7 +262,8 @@ def run_job(spec: dict) -> dict:
     else:
         ens = Ensemble.load(spec["model"])
         beta = spec.get("beta", 0.0)
-        factory = lambda s: PenalisedDreamMarket(ens, spec["temperature"], beta, seed=s)
+        mode = spec.get("mode", "variance")
+        factory = lambda s: PenalisedDreamMarket(ens, spec["temperature"], beta, seed=s, mode=mode)
     ctrl, history = train(factory, P, generations=spec["generations"], seed=SEEDS["train"])
     res = {"spec": spec, "theta": ctrl.theta.tolist(), "final_best_fitness": history[-1]}
     n_eval = spec["n_eval"]
@@ -172,10 +273,10 @@ def run_job(spec: dict) -> dict:
     res["max_trade_pct"] = max_trade_pct(holdings)
     if spec["market"] == "dream":
         one = ControllerBatch(ctrl.theta, n_eval, X=P.X)
-        res["dream"] = batch_evaluate(one, DreamMarket(ens, spec["temperature"], seed=SEEDS["eval_dream"]).batch(1, n_eval))
+        res["dream"] = batch_evaluate(one, DreamMarket(ens, spec["temperature"], seed=SEEDS["eval_dream"], mode=mode).batch(1, n_eval))
         if spec.get("beta"):
             res["dream_penalised"] = batch_evaluate(
-                one, PenalisedDreamMarket(ens, spec["temperature"], spec["beta"], seed=SEEDS["eval_dream"]).batch(1, n_eval)
+                one, PenalisedDreamMarket(ens, spec["temperature"], spec["beta"], seed=SEEDS["eval_dream"], mode=mode).batch(1, n_eval)
             )
     res["seconds"] = time.time() - t0
     cache.write_text(json.dumps(res, indent=1))
@@ -207,9 +308,18 @@ def main() -> None:
     ap.add_argument("--out", default="results", help="output dir (change only for smoke tests)")
     ap.add_argument("--n-eval", type=int, default=N_EVAL)
     ap.add_argument("--iter-episodes", type=int, default=N_ITER_EPISODES)
+    ap.add_argument("--report-only", action="store_true", help="rebuild results.json plot data and results.md from results.json")
     args = ap.parse_args()
     OUT = Path(args.out)
     MODELS, CTRLS, ITER_BUFFER = OUT / "models", OUT / "controllers", OUT / "buffer_iter.parquet"
+    if args.report_only:
+        R = json.loads((OUT / "results.json").read_text())
+        buf = pd.read_parquet(BUFFER)
+        R["risk_check"] = risk_check(R, buf)
+        R["plot_data"] = plot_data(R, buf)
+        (OUT / "results.json").write_text(json.dumps(R, indent=1))
+        write_markdown(R)
+        return
     N_EVAL, N_ITER_EPISODES = args.n_eval, args.iter_episodes
     torch.set_num_threads(1)
     for d in (OUT, MODELS, CTRLS):
@@ -227,83 +337,105 @@ def main() -> None:
     R["bench"]["ac"]["max_trade_pct"] = max_trade_pct(ac.optimal_holdings(P))
     opt = R["bench"]["ac"]
 
-    # Step 1: M_main on done == False rows.
+    # Step 1: M_main on done == False rows (+ audit of how the buffer records the forced final sale).
     buf = pd.read_parquet(BUFFER)
-    m_main = fit_ensemble(buf[~buf["done"]], MODELS / "m_main.pt")
-    R["step1"] = {"rows": int((~buf["done"]).sum()), "slopes": impact_slopes(m_main)}
+    R["done_audit"] = done_row_audit(buf)
+    df_main = buf[~buf["done"]]
+    m_main = fit_ensemble(df_main, MODELS / "m_main.pt")
+    R["step1"] = {"rows": len(df_main), "slopes": impact_slopes(m_main), "sigma": learned_sigma(m_main, df_main)}
     plot_impact_curve(m_main, P, max_frac=0.5, path=OUT / "step1_impact_m_main.png")
     print(f"[step1] {R['step1']}", flush=True)
 
     # Step 6 model: M_all on every row.
     m_all = fit_ensemble(buf, MODELS / "m_all.pt")
-    R["step6"] = {"rows": len(buf), "slopes": impact_slopes(m_all)}
+    R["step6"] = {"rows": len(buf), "slopes": impact_slopes(m_all), "sigma": learned_sigma(m_all, buf)}
     plot_impact_curve(m_all, P, max_frac=0.5, path=OUT / "step6_impact_m_all.png")
 
-    dream = lambda name, model, temp, beta=0.0: {
-        "name": name, "market": "dream", "model": str(model), "temperature": temp, "beta": beta, "generations": G,
-        "model_sha256": hashlib.sha256(Path(model).read_bytes()).hexdigest(),
+    dream = lambda name, model, temp, beta=0.0, mode="variance": {
+        "name": name, "market": "dream", "model": str(model), "temperature": temp, "beta": beta, "mode": mode,
+        "generations": G, "model_sha256": hashlib.sha256(Path(model).read_bytes()).hexdigest(),
         "cache_dir": str(CTRLS), "n_eval": N_EVAL,
     }
-    jobs = {"c_real": {"name": "c_real", "market": "true", "generations": G, "cache_dir": str(CTRLS), "n_eval": N_EVAL}}
-    jobs |= {f"dream_T{t}": dream(f"dream_T{t}", MODELS / "m_main.pt", t) for t in TEMPERATURES}
-    jobs |= {f"pen_beta{b}": dream(f"pen_beta{b}", MODELS / "m_main.pt", 1.0, b) for b in BETAS}
+    m_main_path = MODELS / "m_main.pt"
+    jobs = {"pen_beta0.5": dream("pen_beta0.5", m_main_path, 1.0, 0.5)}  # first: it is the round-1 collector
+    jobs["c_real"] = {"name": "c_real", "market": "true", "generations": G, "cache_dir": str(CTRLS), "n_eval": N_EVAL}
+    jobs |= {f"dream_T{t}": dream(f"dream_T{t}", m_main_path, t) for t in TEMPERATURES}
+    jobs |= {f"epi_T{t}": dream(f"epi_T{t}", m_main_path, t, mode="epistemic") for t in TEMPERATURES}
+    jobs |= {f"pen_beta{b}": dream(f"pen_beta{b}", m_main_path, 1.0, b) for b in BETAS if b != 0.5}
     jobs["m_all_T1.0"] = dream("m_all_T1.0", MODELS / "m_all.pt", 1.0)
 
     with ProcessPoolExecutor(args.workers, mp_context=get_context("spawn")) as pool:
         futs = {k: pool.submit(run_job, s) for k, s in jobs.items()}
-        res = {k: futs[k].result() for k in ["c_real", *[f"dream_T{t}" for t in TEMPERATURES]]}
-        c_real = res["c_real"]["real"]
+        boots = {name: [pool.submit(boot_slopes, (df, j)) for j in range(N_BOOT)] for name, df in (("m_main", df_main), ("m_all", buf))}
 
-        # Step 5: iterative loop (starts as soon as step 2 is done; runs alongside steps 4 and 6).
+        # Step 5: iterative loop, collecting with the beta = 0.5 controller plus exploration noise.
         shutil.copyfile(BUFFER, ITER_BUFFER)
-        pool_best = {f"dream_T{t}": res[f"dream_T{t}"] for t in TEMPERATURES}
+        res, collector_name = {}, "pen_beta0.5"
+        res[collector_name] = futs[collector_name].result()
         R["step5"] = []
         for k in range(1, N_ROUNDS + 1):
-            best_name = min(pool_best, key=lambda n: pool_best[n]["real"]["objective"])
-            new = append_episodes(
-                ctrl_of(pool_best[best_name]), N_ITER_EPISODES, f"iter_{k}", ITER_BUFFER, P, seed=SEEDS["iter_collect"][k - 1]
-            )
+            explorer = ExplorePolicy(ctrl_of(res[collector_name]), SEEDS["iter_explore"][k - 1])
+            new = append_episodes(explorer, N_ITER_EPISODES, f"iter_{k}", ITER_BUFFER, P, seed=SEEDS["iter_collect"][k - 1])
             df = pd.read_parquet(ITER_BUFFER)
+            df_k = df[~df["done"]]
             model_path = MODELS / f"m_iter{k}.pt"
-            m_k = fit_ensemble(df[~df["done"]], model_path)
-            r = pool.submit(run_job, dream(f"iter{k}_T1.0", model_path, 1.0)).result()
-            pool_best[f"iter{k}_T1.0"] = r
-            res[f"iter{k}_T1.0"] = r
+            m_k = fit_ensemble(df_k, model_path)
+            boots[f"iter{k}"] = [pool.submit(boot_slopes, (df_k, j)) for j in range(N_BOOT)]
+            names = {"b0": f"iter{k}_T1.0", "b05": f"iter{k}_T1.0_beta0.5"}
+            rf = {names["b0"]: pool.submit(run_job, dream(names["b0"], model_path, 1.0)),
+                  names["b05"]: pool.submit(run_job, dream(names["b05"], model_path, 1.0, 0.5))}
+            res |= {n: f.result() for n, f in rf.items()}
             R["step5"].append({
-                "round": k, "collector": best_name, "new_rows": len(new), "rows_done_false": int((~df["done"]).sum()),
-                "slopes": impact_slopes(m_k), "name": f"iter{k}_T1.0",
+                "round": k, "collector": collector_name, "new_rows": len(new), "rows_done_false": len(df_k),
+                "slopes": impact_slopes(m_k), "sigma": learned_sigma(m_k, df_k), "names": names,
             })
-            print(f"[step5] round {k}: real {r['real']['objective']:.1f}", flush=True)
+            collector_name = names["b05"]
+            print(f"[step5] round {k}: real {res[names['b0']]['real']['objective']:.1f} / beta0.5 "
+                  f"{res[names['b05']]['real']['objective']:.1f}", flush=True)
         res |= {k: futs[k].result() for k in futs if k not in res}
+        R["boot_se"] = {name: boot_se(fs) for name, fs in boots.items()}
+    c_real = res["c_real"]["real"]
 
     # ---- assemble ------------------------------------------------------------------------------
     def row(name: str) -> dict:
         r = res[name]
         out = {"dream": r.get("dream", {}).get("objective"), "real": r["real"]["objective"],
+               "real_mean": r["real"]["mean"], "real_lamvar": P.lam * r["real"]["var"],
                "max_trade_pct": r["max_trade_pct"], **decompose(r["real"], c_real, opt)}
+        if "dream" in r:
+            out |= {"dream_mean": r["dream"]["mean"], "dream_lamvar": P.lam * r["dream"]["var"]}
         if "dream_penalised" in r:
             out["dream_penalised"] = r["dream_penalised"]["objective"]
         return out
 
-    R["c_real"] = {**res["c_real"]["real"], "max_trade_pct": res["c_real"]["max_trade_pct"]}
+    R["c_real"] = {**c_real, "max_trade_pct": res["c_real"]["max_trade_pct"]}
     R["step2"] = {t: row(f"dream_T{t}") for t in TEMPERATURES}
+    R["step2_epistemic"] = {t: row(f"epi_T{t}") for t in TEMPERATURES}
     R["step4"] = {b: row(f"pen_beta{b}") for b in BETAS}
     for e in R["step5"]:
-        e |= row(e["name"])
+        e |= {"b0": row(e["names"]["b0"]), "b05": row(e["names"]["b05"])}
     R["step6"] |= {"m_all": row("m_all_T1.0"), "m_main": row("dream_T1.0")}
     R["controllers"] = {k: {kk: v[kk] for kk in ("theta", "holdings", "seconds", "final_best_fitness") if kk in v}
                         for k, v in res.items()}
     R["wall_seconds"] = time.time() - t_start
-    (OUT / "results.json").write_text(json.dumps(R, indent=1, default=float))
+    R = json.loads(json.dumps(R, default=float))  # str keys, as when read back from results.json
+    R["risk_check"] = risk_check(R, buf)
+    R["plot_data"] = plot_data(R, buf)
+    (OUT / "results.json").write_text(json.dumps(R, indent=1))
 
     # ---- plots ---------------------------------------------------------------------------------
     H = lambda n: np.asarray(res[n]["holdings"])
     plot_holdings({"C_real": H("c_real"), "TWAP": ac.twap_holdings(P), **{f"dream T={t}": H(f"dream_T{t}") for t in TEMPERATURES}},
                   P, path=OUT / "step2_holdings.png")
+    plot_holdings({"TWAP": ac.twap_holdings(P), "dream T=0.1": H("dream_T0.1"), "dream T=1.5": H("dream_T1.5")},
+                  P, path=OUT / "step3_holdings_T0.1_T1.5.png")
+    plot_holdings({"C_real": H("c_real"), "TWAP": ac.twap_holdings(P), **{f"epistemic T={t}": H(f"epi_T{t}") for t in TEMPERATURES}},
+                  P, path=OUT / "step2_epistemic_holdings.png")
     plot_holdings({"C_real": H("c_real"), **{f"T=1.0, beta={b}": H(f"pen_beta{b}") for b in BETAS}}, P,
                   path=OUT / "step4_holdings.png")
-    plot_holdings({"C_real": H("c_real"), "round 0 (T=1.0)": H("dream_T1.0"),
-                   **{f"round {k}": H(f"iter{k}_T1.0") for k in range(1, N_ROUNDS + 1)}}, P, path=OUT / "step5_holdings.png")
+    plot_holdings({"C_real": H("c_real"), "round 0 (beta=0.5)": H("pen_beta0.5"),
+                   **{f"round {e['round']} {tag}": H(e["names"][key]) for e in R["step5"]
+                      for key, tag in (("b0", "beta=0"), ("b05", "beta=0.5"))}}, P, path=OUT / "step5_holdings.png")
     plot_holdings({"C_real": H("c_real"), "M_main T=1.0": H("dream_T1.0"), "M_all T=1.0": H("m_all_T1.0")}, P,
                   path=OUT / "step6_holdings.png")
 
@@ -312,7 +444,11 @@ def main() -> None:
 
 
 def write_markdown(R: dict) -> None:
-    b, s1 = R["bench"], R["step1"]["slopes"]
+    b, s1, se = R["bench"], R["step1"]["slopes"], R["boot_se"]
+    pm = lambda sl, e, key, truth: f"{sl[key]:.3e} ± {e[key]:.1e} ({sl[key] / truth:.2f})"
+    models = [("M_main", R["step1"], se["m_main"])]
+    models += [(f"round {e['round']}", e, se[f"iter{e['round']}"]) for e in R["step5"]]
+    models += [("M_all (incl. done rows)", R["step6"], se["m_all"])]
     md = [
         "# Phase 2 results",
         "",
@@ -321,42 +457,91 @@ def write_markdown(R: dict) -> None:
         f"16 rollouts, sigma0 0.5, sigma decay 0.98/gen, mean of CMA-ES means over the 2nd half, seed {R['seeds']['train']}), "
         "all trained on the batched markets (C_real included). "
         f"Every real objective is `evaluate.evaluate` on the same {R['n_eval']:,} TrueMarket paths "
-        f"(seed {R['seeds']['eval_true']}); dream objectives use the batched DreamMarket seed {R['seeds']['eval_dream']}, {R['n_eval']:,} paths. "
-        "Objective = mean(IS) + lam * var(IS), in $. Gap columns are `decompose(c_dream, c_real, optimum)` "
+        f"(seed {R['seeds']['eval_true']}); dream objectives use the batched DreamMarket (same mode and temperature "
+        f"the controller was trained in) with seed {R['seeds']['eval_dream']}, {R['n_eval']:,} paths. "
+        "Objective = E[IS] + lam * Var[IS], in $. Gap columns are `decompose(c_dream, c_real, optimum)` "
         "with the evaluated AC objective as optimum. Max trade = largest single-step trade (incl. the forced "
         "final sale) on a TrueMarket rollout, % of X.",
         "",
+        "## Conclusions",
+        "",
+        *conclusions(R),
+        "",
         "## Benchmarks",
         "",
-        table(["policy", "real objective", "analytic objective", "max trade %X"], [
-            ["AC optimum", b["ac"]["objective"], b["ac"]["analytic"], round(b["ac"]["max_trade_pct"], 2)],
-            ["TWAP", b["twap"]["objective"], b["twap"]["analytic"], round(b["twap"]["max_trade_pct"], 2)],
-            ["C_real (TrueMarket)", R["c_real"]["objective"], "", round(R["c_real"]["max_trade_pct"], 2)],
+        table(["policy", "real objective", "E[IS]", "lam*Var[IS]", "analytic objective", "max trade %X"], [
+            ["AC optimum", b["ac"]["objective"], b["ac"]["mean"], P.lam * b["ac"]["var"], b["ac"]["analytic"], round(b["ac"]["max_trade_pct"], 2)],
+            ["TWAP", b["twap"]["objective"], b["twap"]["mean"], P.lam * b["twap"]["var"], b["twap"]["analytic"], round(b["twap"]["max_trade_pct"], 2)],
+            ["C_real (TrueMarket)", R["c_real"]["objective"], R["c_real"]["mean"], P.lam * R["c_real"]["var"], "",
+             round(R["c_real"]["max_trade_pct"], 2)],
         ]),
         "",
-        "## Step 1: world model M_main (done == False rows)",
+        "## Step 1: world model M_main (done == False rows), with diagnostics for every model",
         "",
-        f"{R['step1']['rows']:,} training rows. Slopes are least-squares fits through the origin of the learned "
-        "impact curve at the episode start (obs = [1, 1, 0], S_prev = S0). The buffer's random policy never "
-        "trades more than 10% of X, so 0-10% is in support and 10-50% is extrapolation.",
+        "Slopes are least-squares fits through the origin of the learned impact curve at the episode start "
+        "(obs = [1, 1, 0], S_prev = S0), shown as learned ± bootstrap SE (learned / truth). SEs: std over "
+        f"{N_BOOT} K={R['K']} ensembles refit on episode-bootstrap resamples of the same rows (seed "
+        f"{R['seeds']['bootstrap']}). The random policy never trades more than 10% of X, so 0-10% is in support and "
+        "10-50% is extrapolation. Learned sigma = mean over the model's training rows of the predicted std of dS "
+        f"(tau = 1; truth {P.sigma}): total = mixture std (what a T=1 dream samples), aleatoric = mean member std.",
         "",
-        table(["parameter", "truth", "learned (0-50% X)", "ratio", "learned (0-10% X)", "ratio"], [
-            ["gamma (permanent)", sci(P.gamma), sci(s1["gamma_0_50"]), f"{s1['gamma_0_50'] / P.gamma:.3f}",
-             sci(s1["gamma_0_10"]), f"{s1['gamma_0_10'] / P.gamma:.3f}"],
-            ["eta (temporary)", sci(P.eta), sci(s1["eta_0_50"]), f"{s1['eta_0_50'] / P.eta:.3f}",
-             sci(s1["eta_0_10"]), f"{s1['eta_0_10'] / P.eta:.3f}"],
-        ]),
+        table(["model", "rows", "sigma total", "sigma aleatoric", f"gamma 0-50% (truth {sci(P.gamma)})",
+               f"eta 0-50% (truth {sci(P.eta)})", "gamma 0-10%", "eta 0-10%"],
+              [[name, m["rows"] if "rows" in m else m["rows_done_false"], f"{m['sigma']['total']:.4f}",
+                f"{m['sigma']['aleatoric']:.4f}", pm(m["slopes"], e, "gamma_0_50", P.gamma),
+                pm(m["slopes"], e, "eta_0_50", P.eta), pm(m["slopes"], e, "gamma_0_10", P.gamma),
+                pm(m["slopes"], e, "eta_0_10", P.eta)] for name, m, e in models]),
         "",
         "![impact](step1_impact_m_main.png)",
         "",
         "## Steps 2-3: dream controllers in DreamMarket(M_main, temperature), scored on TrueMarket",
         "",
+        "Mode `variance` (as specified): every step samples a random member, with its predicted variance times T.",
+        "",
     ]
     gap_hdr = ["dream objective", "real objective", "total gap", "world_model gap", "optimiser gap", "max trade %X"]
     gap = lambda r: [r["dream"], r["real"], r["total"], r["world_model"], r["optimiser"], round(r["max_trade_pct"], 2)]
-    md += [table(["temperature", *gap_hdr], [[t, *gap(r)] for t, r in R["step2"].items()]), "", "![holdings](step2_holdings.png)", ""]
+    comp_hdr = ["dream E[IS]", "dream lam*Var", "real E[IS]", "real lam*Var"]
+    comp = lambda r: [r["dream_mean"], r["dream_lamvar"], r["real_mean"], r["real_lamvar"]]
     md += [
-        "## Step 4: ensemble-disagreement penalty (temperature 1.0)",
+        table(["temperature", *gap_hdr], [[t, *gap(r)] for t, r in R["step2"].items()]),
+        "",
+        "Cost split (objective = E[IS] + lam * Var[IS]):",
+        "",
+        table(["temperature", *comp_hdr], [[t, *comp(r)] for t, r in R["step2"].items()]),
+        "",
+        "![holdings](step2_holdings.png)",
+        "",
+        "Same controllers re-scored in the T = 1.0 variance-mode dream (learned price risk unscaled), and their "
+        "mean holdings (fraction of X) after 10 and 14 of 20 steps:",
+        "",
+        table(["controller", "dream T=1 E[IS]", "dream T=1 lam*Var", "dream T=1 objective", "real E[IS]", "real lam*Var",
+               "holdings step 10", "holdings step 14"],
+              [[f"T={t}", R["risk_check"][t]["dream_T1_mean"], R["risk_check"][t]["dream_T1_lamvar"],
+                R["risk_check"][t]["dream_T1_objective"], R["step2"][t]["real_mean"], R["step2"][t]["real_lamvar"],
+                f"{R['risk_check'][t]['holdings_frac_step10']:.2f}", f"{R['risk_check'][t]['holdings_frac_step14']:.2f}"]
+               for t in (str(TEMPERATURES[0]), str(TEMPERATURES[-1]))]),
+        "",
+        f"AC holds {R['risk_check']['ac_holdings_frac_step10']:.2f} after 10 steps. Buffer coverage (done == False): "
+        f"max x_left_frac with t_left_frac <= 0.4 is {R['risk_check']['buffer']['max_x_left_frac_t_left_le_0.4']:.2f}; "
+        f"rows with x_left_frac > 0.8 there: {R['risk_check']['buffer']['rows_x_left_gt_0.8_t_left_le_0.4']}.",
+        "",
+        "T = 0.1 and T = 1.5 vs AC (and TWAP):",
+        "",
+        "![holdings](step3_holdings_T0.1_T1.5.png)",
+        "",
+        "## Step 2 (epistemic mode): dream controllers in DreamMarket(M_main, temperature, mode=\"epistemic\")",
+        "",
+        "Each dream episode samples one ensemble member; its mean is ensemble mean + T * (member mean - ensemble mean), "
+        "and its noise keeps the member's learned variance, so T moves only model uncertainty, not price risk.",
+        "",
+        table(["temperature", *gap_hdr], [[t, *gap(r)] for t, r in R["step2_epistemic"].items()]),
+        "",
+        table(["temperature", *comp_hdr], [[t, *comp(r)] for t, r in R["step2_epistemic"].items()]),
+        "",
+        "![holdings](step2_epistemic_holdings.png)",
+        "",
+        "## Step 4: ensemble-disagreement penalty (temperature 1.0, variance mode)",
         "",
         "Cost in the dream = IS + beta * sum_k (n_k * d_fill_k + x_k * d_dS_k), where d = `Ensemble.disagreement` "
         "($/share) at the pre-step obs and executed trade. Dream objective is unpenalised; the penalised one is "
@@ -367,31 +552,45 @@ def write_markdown(R: dict) -> None:
         "",
         "![holdings](step4_holdings.png)",
         "",
-        "## Step 5: iterative loop (temperature 1.0)",
+        "## Step 5: iterative loop (temperature 1.0), collecting with the beta = 0.5 controller plus exploration",
         "",
-        f"Each round appends {R['n_iter_episodes']} TrueMarket episodes from the best dream controller so far (lowest real "
-        "objective among the step-2 controllers and earlier rounds) to a copy of the buffer "
-        "(`results/buffer_iter.parquet`; `data/buffer.parquet` is untouched), refits M_main on done == False rows, and "
-        "retrains the temperature-1.0 controller. Round 0 is the step-2 temperature-1.0 controller.",
+        f"Each round appends {R['n_iter_episodes']} TrueMarket episodes (seeds {R['seeds']['iter_collect']}) to a copy "
+        "of the buffer (`results/buffer_iter.parquet`; `data/buffer.parquet` is untouched). The collector is the latest "
+        "beta = 0.5 controller (round 1: step 4's) with every trade multiplied by uniform(0.5, 1.5) (seeds "
+        f"{R['seeds']['iter_explore']}), capped at the remaining shares. M_main is refit on done == False rows and both "
+        "the temperature-1.0 controller (beta = 0) and the beta = 0.5 controller are retrained. Round 0 = step 2/4 "
+        "controllers on the original M_main. Model diagnostics per round are in the step-1 table.",
         "",
-        table(["round", "collector", "rows (done==False)", "gamma 0-50% / truth", "eta 0-50% / truth", *gap_hdr],
-              [[0, "random", R["step1"]["rows"], f"{s1['gamma_0_50'] / P.gamma:.3f}", f"{s1['eta_0_50'] / P.eta:.3f}",
-                *gap(R["step2"][1.0])]]
-              + [[e["round"], e["collector"], e["rows_done_false"], f"{e['slopes']['gamma_0_50'] / P.gamma:.3f}",
-                  f"{e['slopes']['eta_0_50'] / P.eta:.3f}", *gap(e)] for e in R["step5"]]),
+        table(["round", "collector", "rows (done==False)", "beta=0 dream", "beta=0 real", "beta=0 world_model gap",
+               "beta=0.5 dream", "beta=0.5 real", "beta=0.5 world_model gap", "beta=0.5 max trade %X"],
+              [[0, "random", R["step1"]["rows"], *(lambda r0, r5: [r0["dream"], r0["real"], r0["world_model"], r5["dream"],
+                r5["real"], r5["world_model"], round(r5["max_trade_pct"], 2)])(R["step2"]["1.0"], R["step4"]["0.5"])]]
+              + [[e["round"], e["collector"], e["rows_done_false"], e["b0"]["dream"], e["b0"]["real"], e["b0"]["world_model"],
+                  e["b05"]["dream"], e["b05"]["real"], e["b05"]["world_model"], round(e["b05"]["max_trade_pct"], 2)]
+                 for e in R["step5"]]),
         "",
         "![holdings](step5_holdings.png)",
         "",
         "## Step 6 (bonus): M_all, trained on all rows including done == True",
         "",
     ]
-    s6 = R["step6"]
+    s6, au = R["step6"], R["done_audit"]
     sl = lambda s: [f"{s['gamma_0_50'] / P.gamma:.3f}", f"{s['eta_0_50'] / P.eta:.3f}"]
     md += [
         table(["model", "rows", "gamma 0-50% / truth", "eta 0-50% / truth", *gap_hdr], [
             ["M_main", R["step1"]["rows"], *sl(s1), *gap(s6["m_main"])],
             ["M_all", s6["rows"], *sl(s6["slopes"]), *gap(s6["m_all"])],
         ]),
+        "",
+        "How `collect.py` records rows, checked against TrueMarket: dS residual = dS + tau * gamma * v "
+        "(should be sigma * sqrt(tau) * xi, mean 0, std 0.5); fill residual = fill_price - (S_prev - eta * v) "
+        "(should be 0); S_prev is rebuilt per episode from S0 and the recorded dS.",
+        "",
+        table(["rows", "count", "dS resid mean ± SE", "dS resid std", "fill resid mean", "max |fill resid|",
+               "mean n / X", "max n / X"],
+              [[tag, a["rows"], f"{a['dS_resid_mean']:.4f} ± {a['dS_resid_se']:.4f}", f"{a['dS_resid_std']:.4f}",
+                f"{a['fill_resid_mean']:.1e}", f"{a['fill_resid_maxabs']:.1e}", f"{a['n_frac_mean']:.3f}",
+                f"{a['n_frac_max']:.3f}"] for tag, a in (("done == False", au["done_false"]), ("done == True", au["done_true"]))]),
         "",
         "![impact](step6_impact_m_all.png)",
         "",
@@ -401,6 +600,64 @@ def write_markdown(R: dict) -> None:
         "",
     ]
     (OUT / "results.md").write_text("\n".join(md))
+
+
+def conclusions(R: dict) -> list[str]:
+    f = lambda v: f"{v:,.0f}"
+    s2, se2, rc, a, b = R["step2"], R["step2_epistemic"], R["risk_check"], R["done_audit"], R["bench"]
+    lo, hi = str(TEMPERATURES[0]), str(TEMPERATURES[-1])
+    sig = [R["step1"]["sigma"]["total"], R["step6"]["sigma"]["total"], *[e["sigma"]["total"] for e in R["step5"]]]
+    se_g = [R["boot_se"][k]["gamma_0_10"] / P.gamma for k in R["boot_se"]]
+    se_e = [R["boot_se"][k]["eta_0_10"] / P.eta for k in R["boot_se"]]
+    slopes = {"m_main": R["step1"]["slopes"], "m_all": R["step6"]["slopes"], **{f"iter{e['round']}": e["slopes"] for e in R["step5"]}}
+    max_z = max(abs(slopes[k][g] - P.gamma) / R["boot_se"][k][g] for k in slopes for g in ("gamma_0_50", "gamma_0_10"))
+    wm = lambda d: [d[t]["world_model"] for t in d]
+    epi_best = min(se2, key=lambda t: se2[t]["real"])
+    rounds = R["step5"]
+    return [
+        f"1. **Data recording is consistent; no fix needed, buffer not regenerated.** On done == True rows "
+        f"(the forced final sale) the dS residual vs TrueMarket is {a['done_true']['dS_resid_mean']:.4f} ± "
+        f"{a['done_true']['dS_resid_se']:.4f} (std {a['done_true']['dS_resid_std']:.3f}, true sigma 0.5), the fill_price "
+        f"residual is at most {a['done_true']['fill_resid_maxabs']:.0e}, and n_shares equals the remaining inventory; "
+        f"done == False rows match the same way.",
+        f"2. **Sigma is learned; gamma is not identified.** Mean predicted dS std is {min(sig):.4f}-{max(sig):.4f} "
+        f"for every model (truth 0.5; the epistemic share is negligible). The bootstrap SE of gamma (0-10% X) is "
+        f"{min(se_g):.2f}-{max(se_g):.2f}x truth in every model, and every learned gamma (both ranges, including M_all's "
+        f"{R['step6']['slopes']['gamma_0_50'] / P.gamma:.2f} over 0-50%) is within {max_z:.1f} SE of truth. "
+        f"eta (0-10%) has SE {min(se_e) * 100:.2f}-{max(se_e) * 100:.2f}% of truth. The earlier attribution of "
+        f"the T = {lo} failure to gamma was wrong.",
+        f"3. **The T = {lo} failure is price risk, scaled away by temperature.** Variance mode multiplies the learned "
+        f"dS variance by T, so the T = {lo} dream sees ~{TEMPERATURES[0] ** 0.5 * 0.5:.2f} $/share/step of risk instead of 0.5: "
+        f"dream lam*Var {f(s2[lo]['dream_lamvar'])} vs real {f(s2[lo]['real_lamvar'])}. It holds "
+        f"{rc[lo]['holdings_frac_step10']:.2f} of X after 10 steps (AC {rc['ac_holdings_frac_step10']:.2f}). "
+        f"Re-scored in the T = 1.0 dream, the same controller's lam*Var is {f(rc[lo]['dream_T1_lamvar'])}, matching the "
+        f"real one, so the model's price risk is right and T caused the gap. The rest of the gap is E[IS]: dream "
+        f"{f(s2[lo]['dream_mean'])} vs real {f(s2[lo]['real_mean'])}. That back-loaded path visits states with no data "
+        f"(the buffer's max x_left with <= 40% of time left is {rc['buffer']['max_x_left_frac_t_left_le_0.4']:.2f}), "
+        f"where the mean model extrapolates. T = {hi} is the mirror image: dream lam*Var {f(s2[hi]['dream_lamvar'])} "
+        f"vs real {f(s2[hi]['real_lamvar'])}, so it front-loads and pays E[IS] {f(s2[hi]['real_mean'])} "
+        f"(AC {f(b['ac']['mean'])}). In variance mode, T acts as a risk-aversion multiplier.",
+        f"4. **Epistemic mode removes the temperature trap.** Real objectives are {f(min(r['real'] for r in se2.values()))}-"
+        f"{f(max(r['real'] for r in se2.values()))} for all four T, with world_model gaps {f(min(wm(se2)))}-{f(max(wm(se2)))} "
+        f"(variance mode: {f(min(wm(s2)))}-{f(max(wm(s2)))}). Dream and real lam*Var agree within "
+        f"{f(max(abs(r['dream_lamvar'] - r['real_lamvar']) for r in se2.values()))}. The best is T = {epi_best}, real "
+        f"{f(se2[epi_best]['real'])} (C_real {f(R['c_real']['objective'])}, AC {f(b['ac']['objective'])}).",
+        f"5. **Ensemble penalty:** beta = 0.5 gives the smallest world_model gap of step 4 "
+        f"({f(R['step4']['0.5']['world_model'])} vs {f(R['step4']['0.0']['world_model'])} at beta = 0, "
+        f"{f(R['step4']['2.0']['world_model'])} at beta = 2).",
+        "6. **The exploratory loop does not converge in 3 rounds.** world_model gap per round (beta = 0 / beta = 0.5): "
+        + ", ".join(f"round {e['round']} {f(e['b0']['world_model'])} / {f(e['b05']['world_model'])}" for e in rounds)
+        + f" (round 0: {f(R['step4']['0.0']['world_model'])} / {f(R['step4']['0.5']['world_model'])}). Negative gaps "
+        "mean the controller beat C_real, which is itself " + f(R["step2"][lo]["optimiser"]) + " above AC. The learned "
+        "gamma moves by about one bootstrap SE between rounds, so its changes are not informative.",
+        f"7. **M_all:** world_model gap {f(R['step6']['m_all']['world_model'])} vs M_main's "
+        f"{f(R['step6']['m_main']['world_model'])}; its dream underestimates E[IS] ({f(R['step6']['m_all']['dream_mean'])} vs "
+        f"real {f(R['step6']['m_all']['real_mean'])}). Its gamma is not significant (point 2), and the done rows are recorded "
+        "correctly (point 1), so neither explains this. The mechanism is untested.",
+        "",
+        "Caveat: each controller is one CMA-ES run (seed 0); run-to-run training noise was not measured, so differences "
+        "of a few hundred $ between controllers should not be over-read.",
+    ]
 
 
 if __name__ == "__main__":

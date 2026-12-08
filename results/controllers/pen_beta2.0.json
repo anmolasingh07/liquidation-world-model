@@ -5,7 +5,9 @@
   "model": "results/models/m_main.pt",
   "temperature": 1.0,
   "beta": 2.0,
+  "mode": "variance",
   "generations": 300,
+  "model_sha256": "ff182dc921989e1ac5052b7633aa25fe1dc7b7e0ac09d5a39ee495f71eec3126",
   "cache_dir": "results/controllers",
   "n_eval": 20000
  },
@@ -132,5 +134,5 @@
   "var": 9546050849.21125,
   "objective": 48153.77002955077
  },
- "seconds": 199.59868955612183
+ "seconds": 128.38789749145508
 }
