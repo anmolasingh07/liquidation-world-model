@@ -1,0 +1,54 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from collect import RandomPolicy, rollout as collect_rollout
+from evaluate import evaluate
+from market import MarketParams, TrueMarket
+from run_experiment import PenalisedDreamMarket, impact_slopes
+from world_model import DreamMarket, Ensemble
+
+P = MarketParams()
+
+
+@pytest.fixture(scope="module")
+def ens():
+    df = collect_rollout(RandomPolicy(P, seed=0), TrueMarket(P, seed=1), 100, "random")
+    return Ensemble(K=2, params=P, seed=0, epochs=2).fit(df[~df["done"]])
+
+
+class _Twap:
+    def act(self, obs):
+        return obs[1] * P.X / max(round(obs[0] * P.N), 1)
+
+
+def test_beta_zero_matches_dream_market(ens):
+    a = evaluate(_Twap(), lambda: PenalisedDreamMarket(ens, 1.0, 0.0, seed=3), 5)
+    b = evaluate(_Twap(), lambda: DreamMarket(ens, 1.0, seed=3), 5)
+    assert a == b
+
+
+def test_penalty_is_positive_and_added_to_cost(ens):
+    infos = []
+    for make in (lambda: DreamMarket(ens, 1.0, seed=3), lambda: PenalisedDreamMarket(ens, 1.0, 2.0, seed=3)):
+        m = make()  # built right before use: DreamMarket reseeds the shared ensemble RNG
+        obs, done = m.reset(), False
+        while not done:
+            obs, _, done, info = m.step(_Twap().act(obs))
+        infos.append(info)
+    assert infos[1]["penalty"] > 0
+    assert infos[1]["cost"] == pytest.approx(infos[0]["cost"] + infos[1]["penalty"])
+
+
+class _Linear:
+    """Exact AC impact at temperature 0."""
+
+    def sample(self, obs, n, temperature, S_prev):
+        return -P.gamma * n, S_prev - P.eta * n / P.tau
+
+
+def test_impact_slopes_recover_linear_truth():
+    s = impact_slopes(_Linear())
+    for tag in ("0_50", "0_10"):
+        assert s[f"gamma_{tag}"] == pytest.approx(P.gamma)
+        assert s[f"eta_{tag}"] == pytest.approx(P.eta)
