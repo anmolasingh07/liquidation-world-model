@@ -4,7 +4,7 @@ Source of truth for all interfaces in this repo. Changing anything here must be
 called out in the PR title. Python 3.12. Seeds are explicit everywhere; there is
 no hidden global RNG state. Runs on CPU or torch `"mps"`; no CUDA assumptions.
 
-Status: **implemented** = `market.py`, `ac.py`. Everything else is **specified
+Status: **implemented** = `market.py`, `ac.py`, `world_model.py` (`WorldModel`, `Ensemble`, `DreamMarket`), `evaluate.py`. Everything else is **specified
 only** and must follow this contract when it is built.
 
 ## Conventions
@@ -100,25 +100,45 @@ One row per market step (transition). Written/read with pandas + pyarrow.
 The obs after the step is the next row's obs within the same episode; for the
 final row it is `[0, 0, dS / S_{N-1}]`.
 
-## `WorldModel` (specified only)
+## `world_model.py` (implemented)
 
-Learns `p(dS, fill_price | obs, n_shares)` from buffer data.
+### `WorldModel(params: MarketParams | None = None, seed: int = 0, hidden=64, n_layers=2, epochs=10, batch_size=1024, lr=3e-3, device="cpu")`
+
+Learns `p(dS, fill_price | obs, n_shares)` from buffer data. MLP on
+`(t_left_frac, x_left_frac, last_return, n_shares / X)` outputting the mean and log variance of a
+diagonal Gaussian over `(dS, fill_price - S_{k-1})`, trained on Gaussian NLL. The fill head is
+relative to the pre-trade mid `S_{k-1}` because `obs` carries no price level; `fit` rebuilds
+`S_{k-1}` per episode as `params.S0 + sum of earlier dS`, so every episode in the buffer must contain
+steps `1..k` contiguously.
 
 - `fit(df: pandas.DataFrame) -> WorldModel`: train on rows matching the buffer schema; returns `self`.
-- `sample(obs: np.ndarray, n_shares: float, temperature: float) -> (dS: float, fill_price: float)`:
-  draw one transition. `temperature = 1.0` samples the learned distribution,
-  `0.0` returns its mode/mean, `> 1` widens it. Randomness comes from a seeded RNG owned by the model.
+- `sample(obs: np.ndarray, n_shares: float, temperature: float, S_prev: float) -> (dS: float, fill_price: float)`:
+  draw one transition. The variance is multiplied by `temperature`: `1.0` samples the learned distribution,
+  `0.0` returns its mean, `> 1` widens it. `S_prev` (required) is the pre-trade mid `S_{k-1}` used to place
+  `fill_price`; `None` raises `ValueError`. Randomness comes from `self.rng = numpy.random.default_rng(seed)`.
+- `predict(obs, n_shares, S_prev) -> (mean, var)`: batched moments, each shape `(B, 2)`, columns `(dS, fill_price)`;
+  `S_prev` is required (scalar or shape `(B,)`), `None` raises `ValueError`.
 - `save(path: str | os.PathLike) -> None`
-- `load(path: str | os.PathLike) -> WorldModel` (classmethod): round-trips `save` exactly.
+- `load(path: str | os.PathLike) -> WorldModel` (classmethod): round-trips `save` exactly (weights, normalization, RNG state).
 
-## `DreamMarket` (specified only)
+### `Ensemble(K: int = 5, params: MarketParams | None = None, seed: int = 0, **world_model_kwargs)`
 
-`DreamMarket(world_model: WorldModel, temperature: float, params: MarketParams | None = None, seed: int = 0)`.
+`K` independently seeded `WorldModel`s, each fit on a bootstrap resample of episodes. Same
+`fit` / `sample` / `predict` / `save` / `load` interface as `WorldModel` (usable wherever one is).
+`sample` picks one member uniformly per call (temperature `0.0` returns the average member mean).
+
+- `disagreement(obs, n_shares) -> np.ndarray`: std across member means for `(dS, fill_price)` (independent of `S_prev`);
+  shape `(2,)` for a single obs, `(B, 2)` for a batch.
+- `predict_members(obs, n_shares, S_prev) -> (means, vars)`: each shape `(K, B, 2)`.
+
+### `DreamMarket(world_model: WorldModel | Ensemble, temperature: float, params: MarketParams | None = None, seed: int = 0)`
 
 Same interface and semantics as `TrueMarket` (`reset`, `step`, `obs`, clipping,
 forced final sale, `info` keys, `cost` on `done`), except `dS` and
-`fill_price` come from `world_model.sample(obs, n_shares, temperature)`. The
+`fill_price` come from `world_model.sample(obs, n_shares, temperature, S_prev=S)` with `S` its own tracked mid. The
 dream market tracks its own `S`, `x`, `k` and computes `obs` exactly as `TrueMarket` does.
+`params` defaults to `world_model.params`. Construction reseeds `world_model.rng` with `seed`, so a
+factory building DreamMarkets with a fixed seed reproduces the same paths.
 
 ## `Controller` (specified only)
 
@@ -127,7 +147,9 @@ dream market tracks its own `S`, `x`, `k` and computes `obs` exactly as `TrueMar
 - `act(obs: np.ndarray) -> float`: shares to sell this step (market clips to `[0, x_left]`).
 - v1 uses only `obs[0]` (`t_left_frac`) and `obs[1]` (`x_left_frac`); `last_return` is ignored.
 
-## `evaluate` (specified only)
+## `evaluate.py` (implemented)
+
+### `evaluate`
 
 `evaluate(policy, market_factory, n_paths: int) -> dict`
 
@@ -138,3 +160,31 @@ dream market tracks its own `S`, `x`, `k` and computes `obs` exactly as `TrueMar
 - Returns `{"mean": float, "var": float, "objective": float}` over the `n_paths`
   episode costs, with `var` the sample variance (`ddof=1`) and
   `objective = mean + lam * var`, where `lam` is the market's `params.lam`.
+
+### Common random numbers
+
+`TrueMarket` draws exactly one `xi_k` per step and every episode has `N` steps, so
+markets built by the same seeded factory give episode `i` the same shocks for every
+policy. Every helper below that takes a `market_factory` calls it once per policy, so
+comparisons between policies use common random numbers.
+
+### Helpers
+
+- `StaticSchedule(params: MarketParams, holdings: np.ndarray)`: a policy that follows a static
+  schedule. Raises `ValueError` like the `ac` moment functions. `act(obs)` sells
+  `max(x_left - holdings[k + 1], 0)`, where `k = N - round(obs[0] * N)` and `x_left = obs[1] * X`.
+- `rollout(policy, market) -> (holdings: np.ndarray, cost: float)`: one episode via `market.reset()`.
+  `holdings` has shape `(N + 1,)` and holds the realised `x_0..x_N` (after clipping and the forced final sale).
+- `episode_costs(policy, market_factory, n_paths: int) -> np.ndarray`: shape `(n_paths,)`, the
+  per-episode costs that `evaluate` summarises. It calls the factory once and raises `ValueError` if `n_paths < 1`.
+  `evaluate` raises `ValueError` if `n_paths < 2`.
+- `compare(policies: Mapping[str, Policy], market_factory, n_paths: int) -> dict[str, dict]`:
+  `{name: evaluate(policy, market_factory, n_paths)}`.
+- `benchmarks(params: MarketParams | None = None, seed: int = 0, n_paths: int = 10000) -> dict[str, dict]`:
+  `compare` of `{"twap": StaticSchedule(twap_holdings), "ac": StaticSchedule(optimal_holdings)}`
+  (also available as `benchmark_policies(params)`) on `TrueMarket(params, seed)`. Each entry also has
+  `"analytic"` = `ac.objective` of its schedule.
+- `decompose(c_dream, c_real, optimum) -> {"total": float, "world_model": float, "optimiser": float}`.
+  Each argument is a float or an `evaluate` dict (its `"objective"` is used).
+  `total = c_dream - optimum`, `world_model = c_dream - c_real`, `optimiser = c_real - optimum`,
+  so `total = world_model + optimiser`.
