@@ -4,7 +4,7 @@ Source of truth for all interfaces in this repo. Changing anything here must be
 called out in the PR title. Python 3.12. Seeds are explicit everywhere; there is
 no hidden global RNG state. Runs on CPU or torch `"mps"`; no CUDA assumptions.
 
-Status: **implemented** = `market.py`, `ac.py`, `world_model.py` (`WorldModel`, `Ensemble`, `DreamMarket`), `evaluate.py`. Everything else is **specified
+Status: **implemented** = `market.py`, `ac.py`, `world_model.py` (`WorldModel`, `Ensemble`, `DreamMarket`), `evaluate.py`, `controller.py`. Everything else is **specified
 only** and must follow this contract when it is built.
 
 ## Conventions
@@ -140,10 +140,14 @@ dream market tracks its own `S`, `x`, `k` and computes `obs` exactly as `TrueMar
 `params` defaults to `world_model.params`. Construction reseeds `world_model.rng` with `seed`, so a
 factory building DreamMarkets with a fixed seed reproduces the same paths.
 
-## `Controller` (specified only)
+## `controller.py` (implemented)
 
-- `Controller.from_params(theta: np.ndarray) -> Controller` (classmethod): build from a flat
+### `Controller`
+
+- `Controller.from_params(theta: np.ndarray, X: float = MarketParams.X) -> Controller` (classmethod): build from a flat
   float64 parameter vector (the CMA-ES search space). `Controller.n_params` gives its length.
+  `X` is the episode's total shares (the market's `params.X`); `act` needs it to turn
+  `x_left_frac` into shares. Raises `ValueError` if `theta` has the wrong shape.
 - `act(obs: np.ndarray) -> float`: shares to sell this step (market clips to `[0, x_left]`).
 - v1 uses only `obs[0]` (`t_left_frac`) and `obs[1]` (`x_left_frac`); `last_return` is ignored.
 
