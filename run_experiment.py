@@ -841,18 +841,22 @@ def seed_conclusion(R: dict) -> list[str]:
            and "beta" not in c["b"]]
     by = {(c["a"], c["b"]): c for c in S["comparisons"]}
     pmc = lambda a, b: f"{by[(a, b)]['diff_b_minus_a']:+,.0f} ± {by[(a, b)]['se']:,.0f}"
+    sg = lambda a, b: "significant" if by[(a, b)]["significant_2se"] else "not significant"
+    n_epi = sum(c["significant_2se"] for c in epi)
+    pen_all = [("beta = 0.5", "epistemic_T1.0_beta0.5", 5), ("M_all", "m_all_epistemic_T1.0", 7)]
     return [
         f"8. **Seed study ({len(S['seeds'])} independent training seeds; points 3-7 above are seed 0 only).** "
         f"Variance-mode T = 0.1 gaps are {', '.join(f'{v:,.0f}' for v in v01)} (mean {sm['variance_T0.1']['mean']:,.0f} ± "
-        f"{sm['variance_T0.1']['se']:,.0f}). Seed 0's {v01[0]:,.0f} is an outlier, but the gap is larger than T = 1.0's "
-        f"in {above}/{len(v01)} seeds. The paired difference ({pmc('variance_T0.1', 'variance_T1.0')} for T = 1.0) is not "
-        f"significant at 2 SE because of that heavy tail. The same holds against epistemic T = 0.1 "
-        f"({pmc('variance_T0.1', 'epistemic_T0.1')}). "
-        f"In epistemic mode no pair of temperatures differs at 2 SE "
-        f"({sum(c['significant_2se'] for c in epi)}/{len(epi)} significant; all gaps {min(sm[f'epistemic_T{t}']['mean'] for t in TEMPERATURES):,.0f}-"
-        f"{max(sm[f'epistemic_T{t}']['mean'] for t in TEMPERATURES):,.0f} on average). Neither beta = 0.5 "
-        f"({pmc('epistemic_T1.0', 'epistemic_T1.0_beta0.5')}) nor M_all ({pmc('epistemic_T1.0', 'm_all_epistemic_T1.0')}) "
-        f"changes the epistemic T = 1.0 gap significantly, so the seed-0 differences in points 5 and 7 are not established.",
+        f"{sm['variance_T0.1']['se']:,.0f}; largest at seed {int(np.argmax(v01))}: {max(v01):,.0f}); it is larger than T = 1.0's "
+        f"in {above}/{len(v01)} seeds. Paired by seed, T = 1.0 minus T = 0.1 is {pmc('variance_T0.1', 'variance_T1.0')} "
+        f"({sg('variance_T0.1', 'variance_T1.0')} at 2 SE), and epistemic T = 0.1 minus variance T = 0.1 is "
+        f"{pmc('variance_T0.1', 'epistemic_T0.1')} ({sg('variance_T0.1', 'epistemic_T0.1')}). "
+        f"In epistemic mode {n_epi}/{len(epi)} temperature pairs differ at 2 SE (mean gaps "
+        f"{min(sm[f'epistemic_T{t}']['mean'] for t in TEMPERATURES):,.0f}-"
+        f"{max(sm[f'epistemic_T{t}']['mean'] for t in TEMPERATURES):,.0f}). Against epistemic T = 1.0: "
+        + "; ".join(f"{name} {pmc('epistemic_T1.0', c)} ({sg('epistemic_T1.0', c)}"
+                    + ("" if by[('epistemic_T1.0', c)]["significant_2se"] else ", so this effect is not established")
+                    + ")" for name, c, pt in pen_all) + ".",
         "9. **Significant at 2 SE** (paired by seed): "
         + ("; ".join(f"{lab(c['b'])} vs {lab(c['a'])}: {c['diff_b_minus_a']:+,.0f} ± {c['se']:,.0f}" for c in sig) or "none")
         + f". All other {len(non)} comparisons are within 2 SE. world_model gap > 0 at 2 SE: "
