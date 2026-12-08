@@ -15,16 +15,17 @@ Open `index.html` by double-clicking it. No build step; Chart.js and fonts load 
   "impact": { "trade_pct": [0, 1, "... 50"], "temporary_learned": [], "permanent_learned": [] },
   "optimum": 34393.7,
   "c_real": 34597.0,
-  "temperatures": [
-    { "temperature": 0.1, "dream": 0, "real": 0, "world_model": 0, "optimiser": 0 }
-  ]
+  "calm_dream":      [{ "temperature": 0.1, "dream": 0, "real": 0, "world_model": 0, "optimiser": 0 }],
+  "uncertain_dream": [{ "temperature": 0.1, "dream": 0, "real": 0, "world_model": 0, "optimiser": 0 }],
+  "penalty":         [{ "beta": 0, "temperature": 1.0, "dream": 0, "real": 0, "world_model": 0, "optimiser": 0 }]
 }
 ```
 
-- `max_tried_pct`: largest sale the practice data was allowed to try, as a percent of `X` (the collector's `max_frac`).
-- `buffer_trades`: one entry per buffer row (a sample is fine). `trade_pct = 100 * n_shares / X`, `fill_drop = S_prev - fill_price`, `price_drop = -dS`.
-- `impact`: the world model's mean prediction at the start of a day (`S_prev = S0`), for sales of 0 to 50 percent of `X`. `temporary_learned = S0 - fill_price`, `permanent_learned = -dS`.
+- `max_tried_pct`: largest sale the apprentice trained on, as a percent of `X`. With the random collector (`max_frac = 0.10`) and `done == False` rows this is 10; the forced final-turn sales are larger but are `done == True` rows.
+- `buffer_trades`: the rows the world model was fit on (a sample is fine). `trade_pct = 100 * n_shares / X`, `fill_drop = S_prev - fill_price`, `price_drop = -dS`.
+- `impact`: the world model's mean prediction at the start of a day (obs `[1, 1, 0]`, `S_prev = S0`), for sales of 0 to 50 percent of `X`. `temporary_learned = S0 - fill_price`, `permanent_learned = -dS`.
 - `optimum`: real-market objective of the Almgren-Chriss plan. `c_real`: objective of the controller trained in the real market.
-- `temperatures`: per dream temperature, the dream and real objectives of the dream-trained controller and the gap split `world_model = real - c_real`, `optimiser = c_real - optimum`.
+- `calm_dream`, `uncertain_dream`: one entry per dream temperature for the two dream modes. `penalty`: one entry per disagreement-penalty `beta` (0, 0.5, 2). Each entry has the dream and real objectives of the dream-trained controller and the gap split `world_model = real - c_real`, `optimiser = c_real - optimum`. Groups that are missing or empty are left out of chapters 6 and 7.
+- From `results/results.json` of the experiment branch: `optimum = bench.ac.objective`, `c_real = c_real.objective`, `step2` gives one dream mode per temperature and `step4` gives `penalty` per beta.
 
 Opened from disk, browsers block `fetch`, so the page also accepts `data/results.js` containing `window.LWM_RESULTS = { ... };` with the same object.

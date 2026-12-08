@@ -148,21 +148,27 @@
 
 <section class="chapter" id="ch6">
   <h2><span class="num">6</span>Practising in the dream</h2>
-  <p class="story">A robot <span class="you">trader</span> practises thousands of days inside the dream, and the dream's
-    <span class="term" data-tip="Temperature: how much random wobble the dream adds. 1 is the amount the apprentice actually saw; lower is calmer, higher is stormier.">temperature</span>
-    sets how wild those days are; afterwards we see what the robot really pays in the real market.</p>
+  <p class="story">A robot <span class="you">trader</span> practises thousands of days inside a
+    <span class="term" data-tip="Calm dream: every dreamt day follows the apprentices' shared best guess, so they never seem unsure.">calm dream</span>, an
+    <span class="term" data-tip="Uncertain dream: each dreamt day follows one apprentice picked at random, so places where they disagree feel bumpy.">uncertain dream</span> or a dream with a
+    <span class="term" data-tip="Penalty: the robot pays extra in the dream for sales where the apprentices disagree; its strength is called beta.">penalty</span>
+    for guessing, whose <span class="term" data-tip="Temperature: how much random wobble the dream adds. 1 is the amount the apprentice actually saw; lower is calmer, higher is stormier.">temperature</span>
+    sets how wild the days are, and then we see what it really pays in the real market.</p>
   <figure class="fig" id="fig6">
     <p class="placeholder-tag" hidden></p>
     <div class="controls">
-      <span class="ctl-label">Temperature</span>
-      <div class="seg temps" role="group" aria-label="Dream temperature"></div>
+      <div class="seg modes" role="group" aria-label="Kind of dream"></div>
+    </div>
+    <div class="controls">
+      <span class="ctl-label item-label">Temperature</span>
+      <div class="seg items" role="group" aria-label="Robot"></div>
     </div>
     <div class="readouts" aria-live="polite">
       <div><span class="key key-box dream"></span><span class="stat-num" id="dream6-out"></span><span class="stat-lbl">what the dream said it would cost</span></div>
       <div><span class="key key-box real"></span><span class="stat-num" id="real6-out"></span><span class="stat-lbl">what the real <span class="market">market</span> charged</span></div>
       <div><span class="key key-ink dashed"></span><span class="stat-num" id="opt6-out"></span><span class="stat-lbl">the perfect plan, for comparison</span></div>
     </div>
-    <div class="chart-box"><canvas id="chart6" aria-label="Dream score against real score for each temperature"></canvas></div>
+    <div class="chart-box"><canvas id="chart6" aria-label="Dream score against real score for each robot"></canvas></div>
   </figure>
   <p class="notice" id="ch6-notice"></p>
 </section>
@@ -173,8 +179,11 @@
   <figure class="fig" id="fig7">
     <p class="placeholder-tag" hidden></p>
     <div class="controls">
-      <span class="ctl-label">Temperature</span>
-      <div class="seg temps" role="group" aria-label="Dream temperature"></div>
+      <div class="seg modes" role="group" aria-label="Kind of dream"></div>
+    </div>
+    <div class="controls">
+      <span class="ctl-label item-label">Temperature</span>
+      <div class="seg items" role="group" aria-label="Robot"></div>
     </div>
     <div class="readouts" aria-live="polite">
       <div><span class="key key-box wm"></span><span class="stat-num" id="wm7-out"></span><span class="stat-lbl"><span class="term" data-tip="The dream's fault: how much more the dream-trained robot pays than a robot that practised in the real market.">the dream's fault</span></span></div>

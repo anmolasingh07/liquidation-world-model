@@ -526,99 +526,135 @@
         " at a " + triedTxt + "% sale, which it has seen, but by " + off("fill", xmax) + " at " + xmax + "%, which it never has" + tail + ".";
     })();
 
-    var temps = R.temperatures, labels = temps.map(function (t) { return String(t.temperature); });
-    var initial = Math.max(0, temps.findIndex(function (t) { return t.temperature === 1; }));
+    // Robots trained in the dream, in three groups: calm dream and uncertain dream (one per temperature)
+    // and the disagreement penalty (one per beta, at temperature 1).
+    var groups = [
+      { name: "calm dream", rows: R.calm_dream, key: "temperature", item: "Temperature", axis: "dream temperature", short: "temp. " },
+      { name: "uncertain dream", rows: R.uncertain_dream, key: "temperature", item: "Temperature", axis: "dream temperature", short: "temp. " },
+      { name: "penalty", rows: R.penalty, key: "beta", item: "Penalty strength", axis: "penalty strength (beta)", short: "beta " }
+    ].filter(function (g) { return g.rows && g.rows.length; });
+    function itemLabels(g) { return g.rows.map(function (r) { return String(r[g.key]); }); }
+    function startItem(g) { return Math.max(0, g.rows.findIndex(function (r) { return g.key === "beta" ? r.beta === 0.5 : r.temperature === 1; })); }
+    function setPressed(sel, i) {
+      document.querySelectorAll(sel + " button").forEach(function (b, j) { b.classList.toggle("on", j === i); b.setAttribute("aria-pressed", j === i); });
+    }
+    // Two rows of buttons per figure: which group, then which robot in that group.
+    function robotPicker(fig, onChange) {
+      var gi = 0, ii = startItem(groups[0]);
+      function items() {
+        var g = groups[gi];
+        fig.querySelector(".item-label").textContent = g.item;
+        segButtons(fig.querySelector(".items"), itemLabels(g), ii, function (i) { ii = i; onChange(gi, ii, false); });
+      }
+      segButtons(fig.querySelector(".modes"), groups.map(function (g) { return g.name; }), gi, function (i) {
+        gi = i; ii = startItem(groups[gi]); items(); onChange(gi, ii, true);
+      });
+      items();
+      return { get: function () { return [gi, ii]; }, setItem: function (i) { ii = i; setPressed("#" + fig.id + " .items", i); onChange(gi, ii, false); } };
+    }
+    function kToDollars(v) { return v ? "$" + fmt(v / 1000, Math.abs(v) < 1000 ? 1 : 0) + "k" : "$0"; }
 
-    /* Chapter 6: dream score vs real score per temperature */
+    /* Chapter 6: dream score vs real score for each robot */
     (function chapter6() {
-      var sel = initial;
       var chart = new Chart($("chart6"), {
         type: "bar",
-        data: {
-          labels: labels,
-          datasets: [
-            { label: "in the dream", data: temps.map(function (t) { return t.dream; }), borderWidth: 1.5 },
-            { label: "in the real market", data: temps.map(function (t) { return t.real; }), borderWidth: 0 }
-          ]
-        },
+        data: { labels: [], datasets: [
+          { label: "in the dream", data: [], borderWidth: 1.5 },
+          { label: "in the real market", data: [], borderWidth: 0 }
+        ] },
         options: {
           scales: {
-            x: { title: axisTitle("dream temperature"), grid: { display: false } },
-            y: { min: 0, title: axisTitle("total cost, lower is better"),
-                 ticks: { callback: function (v) { return v ? "$" + fmt(v / 1000) + "k" : "$0"; } } }
+            x: { title: axisTitle(""), grid: { display: false } },
+            y: { min: 0, title: axisTitle("total cost, lower is better"), ticks: { callback: kToDollars } }
           },
           plugins: {
             hline: { y: R.optimum }, watermark: { text: mark },
-            tooltip: { callbacks: { title: function (items) { return "temperature " + items[0].label; },
+            tooltip: { callbacks: { title: function (items) { var g = groups[picker.get()[0]]; return g.name + ", " + g.axis + " " + items[0].label; },
                                     label: function (it) { return " " + it.dataset.label + ": " + money(it.parsed.y); } } }
           },
-          onClick: function (e, els) { if (els.length) pick(els[0].index); }
+          onClick: function (e, els) { if (els.length) picker.setItem(els[0].index); }
         }
       });
-      var groups = segButtons(document.querySelector("#fig6 .temps"), labels, sel, function (i) { pick(i); });
-      function pick(i) {
-        sel = i;
-        document.querySelectorAll("#fig6 .temps button").forEach(function (b, j) { b.classList.toggle("on", j === i); b.setAttribute("aria-pressed", j === i); });
-        chart.data.datasets[0].backgroundColor = temps.map(function (t, j) { return j === i ? C.dreamFill : alpha(C.ink, 0.06); });
-        chart.data.datasets[0].borderColor = temps.map(function (t, j) { return j === i ? C.ink : alpha(C.ink, 0.45); });
-        chart.data.datasets[1].backgroundColor = temps.map(function (t, j) { return j === i ? C.market : alpha(C.market, 0.4); });
-        $("dream6-out").textContent = money(temps[i].dream);
-        $("real6-out").textContent = money(temps[i].real);
+      var picker = robotPicker($("fig6"), draw);
+      function draw(gi, i) {
+        var g = groups[gi], rows = g.rows;
+        chart.data.labels = itemLabels(g);
+        chart.options.scales.x.title.text = g.axis;
+        chart.data.datasets[0].data = rows.map(function (r) { return r.dream; });
+        chart.data.datasets[1].data = rows.map(function (r) { return r.real; });
+        chart.data.datasets[0].backgroundColor = rows.map(function (r, j) { return j === i ? C.dreamFill : alpha(C.ink, 0.06); });
+        chart.data.datasets[0].borderColor = rows.map(function (r, j) { return j === i ? C.ink : alpha(C.ink, 0.45); });
+        chart.data.datasets[1].backgroundColor = rows.map(function (r, j) { return j === i ? C.market : alpha(C.market, 0.4); });
+        $("dream6-out").textContent = money(rows[i].dream);
+        $("real6-out").textContent = money(rows[i].real);
         $("opt6-out").textContent = money(R.optimum);
         chart.update();
+        notice(g);
       }
-      pick(sel);
-      var worst = 0;
-      temps.forEach(function (t, j) { if (t.real - t.dream > temps[worst].real - temps[worst].dream) worst = j; });
-      var w = temps[worst];
-      $("ch6-notice").innerHTML = "<strong>Notice:</strong> at temperature " + w.temperature + " the dream promised " + money(w.dream) +
-        " but the real market charged " + money(w.real) + (w.temperature < 1 ? "; a dream calmer than reality teaches the robot to take risks that do not pay off" : "") + tail + ".";
+      function notice(g) {
+        if (g.key === "beta") {
+          var b = g.rows.reduce(function (a, r) { return r.real < a.real ? r : a; });
+          $("ch6-notice").innerHTML = "<strong>Notice:</strong> with penalty strength " + b.beta + " the robot paid the least in the real market (" + money(b.real) +
+            "), because the penalty kept it away from sales the apprentices were unsure about" + tail + ".";
+          return;
+        }
+        var w = g.rows.reduce(function (a, r) { return r.real - r.dream > a.real - a.dream ? r : a; });
+        var what = g.key === "beta" ? "with penalty strength " + w.beta : "in the " + g.name + " at temperature " + w.temperature;
+        var why = g.key === "temperature" && w.temperature < 1 ? "; a dream calmer than reality teaches the robot to take risks that do not pay off" : "";
+        $("ch6-notice").innerHTML = "<strong>Notice:</strong> " + (w.real > w.dream
+          ? what + " the dream promised " + money(w.dream) + " but the real market charged " + money(w.real) + why
+          : "every " + g.name + " robot paid the real market no more than its dream promised, so this dream was never too kind") + tail + ".";
+      }
+      draw.apply(null, picker.get());
     })();
 
     /* Chapter 7: gap split into the dream's fault and the practice's fault */
     (function chapter7() {
       var chart = new Chart($("chart7"), {
         type: "bar",
-        data: {
-          labels: labels.map(function (l) { return "temp. " + l; }),
-          datasets: [
-            { label: "the dream's fault", data: temps.map(function (t) { return t.world_model; }) },
-            { label: "the practice's fault", data: temps.map(function (t) { return t.optimiser; }) }
-          ]
-        },
+        data: { labels: [], datasets: [
+          { label: "the dream's fault", data: [] },
+          { label: "the practice's fault", data: [] }
+        ] },
         options: {
           indexAxis: "y",
           scales: {
-            x: { stacked: true, title: axisTitle("extra cost compared with the perfect plan"),
-                 ticks: { maxTicksLimit: 7, callback: function (v) { return v ? "$" + fmt(v / 1000, Math.abs(v) < 1000 ? 1 : 0) + "k" : "$0"; } } },
+            x: { stacked: true, title: axisTitle("extra cost compared with the perfect plan"), ticks: { maxTicksLimit: 7, callback: kToDollars } },
             y: { stacked: true, grid: { display: false } }
           },
           plugins: {
             watermark: { text: mark },
             tooltip: { callbacks: { label: function (it) { return " " + it.dataset.label + ": " + money(it.parsed.x); } } }
           },
-          onClick: function (e, els) { if (els.length) pick(els[0].index); }
+          onClick: function (e, els) { if (els.length) picker.setItem(els[0].index); }
         }
       });
-      segButtons(document.querySelector("#fig7 .temps"), labels, initial, function (i) { pick(i); });
-      function pick(i) {
-        document.querySelectorAll("#fig7 .temps button").forEach(function (b, j) { b.classList.toggle("on", j === i); b.setAttribute("aria-pressed", j === i); });
-        chart.data.datasets[0].backgroundColor = temps.map(function (t, j) { return j === i ? C.ink : alpha(C.ink, 0.55); });
-        chart.data.datasets[1].backgroundColor = temps.map(function (t, j) { return j === i ? C.grey : alpha(C.grey, 0.45); });
+      var picker = robotPicker($("fig7"), draw);
+      function draw(gi, i) {
+        var g = groups[gi], rows = g.rows;
+        chart.data.labels = itemLabels(g).map(function (l) { return g.short + l; });
+        chart.data.datasets[0].data = rows.map(function (r) { return r.world_model; });
+        chart.data.datasets[1].data = rows.map(function (r) { return r.optimiser; });
+        chart.data.datasets[0].backgroundColor = rows.map(function (r, j) { return j === i ? C.ink : alpha(C.ink, 0.55); });
+        chart.data.datasets[1].backgroundColor = rows.map(function (r, j) { return j === i ? C.grey : alpha(C.grey, 0.45); });
         chart.options.scales.y.ticks.color = function (c) { return c.index === i ? C.ink : C.ink2; };
         chart.options.scales.y.ticks.font = function (c) { return { weight: c.index === i ? "600" : "400" }; };
-        var t = temps[i];
+        var t = rows[i];
         $("wm7-out").textContent = money(t.world_model);
         $("opt7-out").textContent = money(t.optimiser);
         $("tot7-out").textContent = money(t.world_model + t.optimiser);
         chart.update();
       }
-      pick(initial);
-      var o = temps.map(function (t) { return t.optimiser; });
+      draw.apply(null, picker.get());
+      var all = [].concat.apply([], groups.map(function (g) { return g.rows; }));
+      var o = all.map(function (t) { return t.optimiser; });
+      var best = all.reduce(function (a, r) { return r.world_model < a.world_model ? r : a; });
+      var bestName = groups.filter(function (g) { return g.rows.indexOf(best) >= 0; })[0];
       var same = Math.max.apply(null, o) - Math.min.apply(null, o) < 1;
-      $("ch7-notice").innerHTML = same
-        ? "<strong>Notice:</strong> the practice's fault is the same " + money(o[0]) + " at every temperature, because it compares a robot that practised in the real market with the perfect plan; only the dream's fault changes" + tail + "."
-        : "<strong>Notice:</strong> the dream's fault changes with temperature far more than the practice's fault" + tail + ".";
+      $("ch7-notice").innerHTML = "<strong>Notice:</strong> " + (same
+        ? "the practice's fault is the same " + money(o[0]) + " for every robot because it only depends on the real-market robot, so the robots differ only in the dream's fault, which is smallest for the " +
+          bestName.name + " at " + (bestName.key === "beta" ? "penalty strength " + best.beta : "temperature " + best.temperature)
+        : "the dream's fault changes from robot to robot far more than the practice's fault") + tail + ".";
     })();
   }
 

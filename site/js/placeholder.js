@@ -24,6 +24,16 @@
     impact.permanent_learned.push(P.gamma * m * (0.85 - 0.45 * beyond));
   }
 
+  // Gap split: world_model = real - c_real, optimiser = c_real - optimum.
+  function robots(key, rows) {
+    return rows.map(function (r) {
+      var o = { dream: r[1], real: r[2], world_model: r[2] - 34000, optimiser: 34000 - 33500 };
+      o[key] = r[0];
+      if (key === "beta") o.temperature = 1.0;
+      return o;
+    });
+  }
+
   root.LWM_PLACEHOLDER = {
     placeholder: true,
     source: "placeholder: invented numbers, not project results",
@@ -32,15 +42,8 @@
     impact: impact,
     optimum: 33500,
     c_real: 34000,
-    temperatures: [
-      { temperature: 0.1, dream: 26000, real: 60000 },
-      { temperature: 0.5, dream: 32000, real: 35000 },
-      { temperature: 1.0, dream: 35500, real: 35500 },
-      { temperature: 1.5, dream: 38000, real: 37000 }
-    ].map(function (t) {
-      t.world_model = t.real - 34000;
-      t.optimiser = 34000 - 33500;
-      return t;
-    })
+    calm_dream: robots("temperature", [[0.1, 26000, 60000], [0.5, 32000, 35000], [1.0, 35500, 35500], [1.5, 38000, 37000]]),
+    uncertain_dream: robots("temperature", [[0.1, 30000, 41000], [0.5, 33500, 34800], [1.0, 36500, 35000], [1.5, 39000, 36200]]),
+    penalty: robots("beta", [[0, 35500, 35500], [0.5, 37000, 34900], [2, 38500, 35600]])
   };
 })(this);
