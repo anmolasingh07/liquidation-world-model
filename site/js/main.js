@@ -625,8 +625,9 @@
           txt: function (v) { return money(v, 3) + " a share per 10,000 sold"; } }
       ];
       var rows = spec.filter(function (s) { return L[s.k]; }).map(function (s) {
-        var t = s.unit(P[s.k]), l = L[s.k];
-        return { name: s.name, sub: s.sub, value: s.unit(l.learned), range: l.range && l.range.map(s.unit), ref: t, lo: 0, hi: 2 * t,
+        var t = s.unit(P[s.k]), l = L[s.k], v = s.unit(l.learned), r = l.range && l.range.map(s.unit);
+        var lo = Math.min.apply(null, [0, v].concat(r || [])), hi = Math.max.apply(null, [2 * t, v].concat(r || []));
+        return { name: s.name, sub: s.sub, value: v, range: r, ref: t, lo: lo, hi: hi,
                  valTxt: s.txt(s.unit(l.learned)), subTxt: "real market: " + s.txt(t).replace(/ (a turn|to sell.*|a share.*)$/, "") };
       });
       if (!rows.length) { $("learned5").textContent = "Not in site/data/results.json yet."; }
