@@ -503,8 +503,10 @@
     var groups = robotGroups(R), RR = R;
     if (!groups.length) { RR = window.LWM_PLACEHOLDER; groups = robotGroups(RR); }
     var ph67 = !!RR.placeholder, mark67 = ph67 ? "PLACEHOLDER" : null, tail67 = ph67 ? " (placeholder numbers)" : "";
+    // Honest unknowns use the loaded results whenever they have loop or all-trades numbers, even if the robot groups fell back.
+    var U = R.learning_loop || R.all_trades ? R : RR, tailU = U.placeholder ? " (placeholder numbers)" : "";
     ["fig4", "fig5", "card5", "fig6", "fig7", "unknowns7"].forEach(function (id) {
-      var fig = $(id), tag = fig.querySelector(".placeholder-tag"), p = /6|7/.test(id) ? ph67 : ph;
+      var fig = $(id), tag = fig.querySelector(".placeholder-tag"), p = id === "unknowns7" ? !!U.placeholder : /6|7/.test(id) ? ph67 : ph;
       fig.classList.toggle("is-placeholder", p);
       tag.hidden = !p;
       tag.textContent = ph ? "Placeholder data: site/data/results.json does not exist yet, so the numbers in this picture are invented."
@@ -832,23 +834,23 @@
     /* Chapter 7: honest unknowns */
     (function unknowns7() {
       var wob = groups.filter(function (g) { return g.name === "wobble dial dream"; })[0];
-      var base = wob && wob.rows.filter(function (r) { return r.dial === 1; })[0];
-      var loop = RR.learning_loop || [], all = RR.all_trades;
-      var pts = [RR.optimum];
+      var base = U === RR && wob && wob.rows.filter(function (r) { return r.dial === 1; })[0];
+      var loop = U.learning_loop || [], all = U.all_trades;
+      var pts = [U.optimum];
       [base, all].concat(loop).forEach(function (r) { if (r) pts = pts.concat(r.real_range || [r.real]); });
       var lo = Math.min.apply(null, pts), hi = Math.max.apply(null, pts), pad = (hi - lo) * 0.08 || 500;
       lo -= pad; hi += pad;
       function row(name, sub, r, on) {
-        return { name: name, sub: sub, value: r.real, range: r.real_range, ref: RR.optimum, refInk: true, on: on,
+        return { name: name, sub: sub, value: r.real, range: r.real_range, ref: U.optimum, refInk: true, on: on,
                  valTxt: money(r.real), subTxt: r.real_range ? kRange(r.real_range) : "" };
       }
       if (loop.length) {
-        $("loop7-txt").innerHTML = "<strong>The learning loop did not settle in " + loop.length + " rounds.</strong> In each round the trader's own real sales were added to the apprentice's data, the apprentice relearned and the trader practised in the dream again, but its real cost went up and down instead of steadily towards the perfect plan" + tail67 + ".";
+        $("loop7-txt").innerHTML = "<strong>The learning loop did not settle in " + loop.length + " rounds.</strong> In each round the trader's own real sales were added to the apprentice's data, the apprentice relearned and the trader practised in the dream again, but its real cost went up and down instead of steadily towards the perfect plan" + tailU + ".";
         strips($("loop7"), (base ? [row("before the loop", "wobble dial 1", base)] : []).concat(loop.map(function (r) { return row("round " + r.round, "", r); })), lo, hi);
       } else $("loop7-txt").textContent = "Learning loop: not in site/data/results.json yet.";
       if (all) {
         $("all7-txt").innerHTML = "<strong>The apprentice trained on all trades did worse.</strong> Also learning from the forced last-turn sales gave a trader that paid " + money(all.real) +
-          (base ? " in the real market, against " + money(base.real) + " for the usual apprentice," : "") + " for reasons we have not tested yet" + tail67 + ".";
+          (base ? " in the real market, against " + money(base.real) + " for the usual apprentice," : " in the real market,") + " for reasons we have not tested yet" + tailU + ".";
         strips($("all7"), (base ? [row("usual apprentice", "only the sales it chose", base)] : []).concat([row("all trades", "including forced last-turn sales", all, true)]), lo, hi);
       } else $("all7-txt").textContent = "Apprentice trained on all trades: not in site/data/results.json yet.";
     })();
