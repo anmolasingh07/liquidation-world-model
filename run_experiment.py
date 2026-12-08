@@ -862,36 +862,52 @@ def bottom_line(R: dict) -> list[str]:
         "M_all vs M_main (epistemic T = 1.0)": [("epistemic_T1.0", "m_all_epistemic_T1.0")],
     }
     def group_text(name, pairs):
+        vals = (pmc(*pairs[0]) if len(pairs) == 1 else
+                f"largest |difference| {max((by[p] for p in pairs), key=lambda c: abs(c['diff_b_minus_a']))['diff_b_minus_a']:+,.0f}")
         k = sum(by[p]["significant_2se"] for p in pairs)
-        vals = pmc(*pairs[0]) if len(pairs) == 1 else f"largest |difference| {max((by[p] for p in pairs), key=lambda c: abs(c['diff_b_minus_a']))['diff_b_minus_a']:+,.0f}"
-        return f"{name}: {vals}" + ("" if k == 0 else f" ({k}/{len(pairs)} pass 2 SE)")
+        return f"{name}: {vals}" + (f" ({k}/{len(pairs)} pass 2 SE)" if len(pairs) > 1 else "")
     loop = [(c["a"], c["b"]) for c in S["comparisons"] if c["a"].startswith("loop") and c["b"].startswith("loop")]
     loop_sig = [p for p in loop if by[p]["significant_2se"]]
+    last = ("loop_round0", f"loop_round{N_ROUNDS}")
+    signs = {np.sign(by[p]["diff_b_minus_a"]) for p in loop_sig}
+    loop_text = (f"the learning loop: {len(loop_sig)}/{len(loop)} round comparisons pass"
+                 + (" (" + ", ".join(f"{STUDY_LABELS[b].split(' (')[0]} vs {STUDY_LABELS[a].split(' (')[0]} {pmc(a, b)}"
+                                    for a, b in loop_sig) + (", in opposite directions" if len(signs) > 1 else "") + ")"
+                    if loop_sig else "")
+                 + f"; round {N_ROUNDS} vs round 0 is {pmc(*last)}")
+    texts = {name: group_text(name, pairs) for name, pairs in groups.items()}
+    effect = {name: any(by[p]["significant_2se"] for p in pairs) for name, pairs in groups.items()}
+    texts["loop"], effect["loop"] = loop_text, by[last]["significant_2se"]
+    none_ = [t for name, t in texts.items() if not effect[name]]
+    some = [t for name, t in texts.items() if effect[name]]
     v01, v10 = g["variance_T0.1"], g["variance_T1.0"]
     k = sum(a > b for a, b in zip(v01, v10))
+    p_sign = sign_test_p(k, n)
     top = int(np.argmax(v01))
     rest = [v for i, v in enumerate(v01) if i != top]
+    v_sig = by[("variance_T0.1", "variance_T1.0")]["significant_2se"]
     n_tests, n_pass = len(S["comparisons"]), sum(c["significant_2se"] for c in S["comparisons"])
     fp = t_tail_2sided(2.0, n - 1)
+    from math import comb
+    p_chance = sum(comb(n_tests, i) * fp ** i * (1 - fp) ** (n_tests - i) for i in range(n_pass, n_tests + 1))
     return [
         f"**Bottom line ({n} independent training seeds, same {N_EVAL:,} CRN paths; mean ± SE across seeds).**",
         "",
         f"- **Dream-trained controllers cost about {lo:,}-{hi:,} more than C_real at T near 1** (world_model gap; "
         + ", ".join(f"{STUDY_LABELS[c]} {sm[c]['mean']:,.0f} ± {sm[c]['se']:,.0f}" for c in near)
         + f"; C_real {mean_se(S['c_real'])['mean']:,.0f} ± {mean_se(S['c_real'])['se']:,.0f}).",
-        "- **No significant effect** (paired by seed, 2 SE) of: "
-        + "; ".join(group_text(name, pairs) for name, pairs in groups.items())
-        + f"; or the learning loop: {len(loop_sig)}/{len(loop)} round comparisons pass, "
-        + ", ".join(f"{STUDY_LABELS[b].split(' (')[0]} vs {STUDY_LABELS[a].split(' (')[0]} {pmc(a, b)}" for a, b in loop_sig)
-        + f", in opposite directions, and round 3 vs round 0 is {pmc('loop_round0', 'loop_round3')}, so the loop has no net effect.",
+        *([f"- **No significant effect** (paired by seed, 2 SE) of: " + "; ".join(none_) + "."] if none_ else []),
+        *([f"- **Significant effect** (paired by seed, 2 SE) of: " + "; ".join(some) + "."] if some else []),
         f"- **Variance-mode T = 0.1 is worse than T = 1.0 in {k} of {n} seeds** (one-sided sign test p = "
-        f"{sign_test_p(k, n):.3g} = 1/{round(1 / sign_test_p(k, n))}), but the size of its mean gap "
-        f"({sm['variance_T0.1']['mean']:,.0f} ± {sm['variance_T0.1']['se']:,.0f}) is driven by seed {top} "
-        f"({v01[top]:,.0f}; the other seeds are {min(rest):,.0f}-{max(rest):,.0f}, mean {np.mean(rest):,.0f}). "
-        f"The paired 2-SE test does not pass ({pmc('variance_T0.1', 'variance_T1.0')}).",
-        f"- **{n_pass} passes out of {n_tests} tests are consistent with chance.** With {n} seeds, |mean| > 2 SE is a t-test with "
-        f"{n - 1} df and a false-positive rate of {fp:.1%}, so about {n_tests * fp:.1f} of {n_tests} null comparisons would "
-        "pass by chance (the tests share controllers, so they are not independent).",
+        f"{round(p_sign * 2 ** n)}/{2 ** n} = {p_sign:.3g}). Its mean gap ({sm['variance_T0.1']['mean']:,.0f} ± "
+        f"{sm['variance_T0.1']['se']:,.0f}) is {'driven by' if v01[top] > sum(rest) else 'largest at'} seed {top} ({v01[top]:,.0f}; the other seeds are "
+        f"{min(rest):,.0f}-{max(rest):,.0f}, mean {np.mean(rest):,.0f}). The paired 2-SE test "
+        f"{'passes' if v_sig else 'does not pass'} ({pmc('variance_T0.1', 'variance_T1.0')}).",
+        f"- **{n_pass} passes out of {n_tests} tests are "
+        f"{'consistent with chance' if p_chance > 0.05 else 'more than chance alone would give'}.** With {n} seeds, "
+        f"|mean| > 2 SE is a t-test with {n - 1} df and a false-positive rate of {fp:.1%}, so about {n_tests * fp:.1f} of "
+        f"{n_tests} null comparisons would pass by chance; P(>= {n_pass} passes) = {p_chance:.2f} if the tests were "
+        "independent (they share controllers, so they are not).",
         "",
         "Points 1-2 below diagnose the data and models; points 3-7 compare single controllers trained with seed 0 and "
         "their between-controller differences are not established unless the bottom line says so.",
