@@ -82,18 +82,26 @@ def append_episodes(
     market = TrueMarket(params, seed=start_id if seed is None else seed)
     new = rollout(policy, market, n, source, start_id)
     out = new if old is None else pd.concat([old, new], ignore_index=True).astype(SCHEMA)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    out.to_parquet(path, index=False)
+    _write(out, path)
     return new
 
 
+def _write(df: pd.DataFrame, path: Path) -> None:
+    """Write via a temp file + atomic rename so an interrupted write never loses the old buffer."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    df.to_parquet(tmp, index=False)
+    os.replace(tmp, path)
+
+
 def main(n: int = 2000, path: str | os.PathLike = BUFFER_PATH, seed: int = 0) -> pd.DataFrame:
-    """Write a fresh buffer of `n` random-policy episodes."""
-    path = Path(path)
-    if path.exists():
-        path.unlink()
+    """Write a fresh buffer of `n` random-policy episodes, replacing any existing one."""
     params = MarketParams()
-    return append_episodes(RandomPolicy(params, seed=seed), n, "random", path, params, seed=seed)
+    policy_seed, market_seed = (int(s) for s in np.random.SeedSequence(seed).generate_state(2))
+    policy = RandomPolicy(params, seed=policy_seed)
+    df = rollout(policy, TrueMarket(params, seed=market_seed), n, "random")
+    _write(df, Path(path))
+    return df
 
 
 if __name__ == "__main__":

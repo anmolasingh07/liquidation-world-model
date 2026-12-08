@@ -4,6 +4,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+import collect
+
 from collect import SCHEMA, RandomPolicy, append_episodes, main, rollout
 from market import MarketParams, TrueMarket
 
@@ -107,3 +109,26 @@ def test_rollout_matches_market():
     for row in df.itertuples():
         obs, fill, done, info = m.step(pol.act(obs))
         assert row.fill_price == fill and row.dS == info["dS"] and row.done == done
+
+
+def test_main_uses_distinct_policy_and_market_seeds(tmp_path, monkeypatch):
+    seeds = {}
+    monkeypatch.setattr(collect, "RandomPolicy", lambda p, seed: seeds.setdefault("policy", seed) and RandomPolicy(p, seed))
+    monkeypatch.setattr(collect, "TrueMarket", lambda p, seed: seeds.setdefault("market", seed) and TrueMarket(p, seed))
+    main(n=1, path=tmp_path / "b.parquet", seed=0)
+    assert seeds["policy"] != seeds["market"]
+
+
+def test_failed_write_keeps_old_buffer(buffer, monkeypatch):
+    before = pd.read_parquet(buffer)
+
+    def boom(self, *a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", boom)
+    with pytest.raises(OSError):
+        main(n=3, path=buffer)
+    with pytest.raises(OSError):
+        append_episodes(RandomPolicy(seed=1), 3, "random", buffer)
+    monkeypatch.undo()
+    pd.testing.assert_frame_equal(pd.read_parquet(buffer), before)
