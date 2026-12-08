@@ -6,7 +6,7 @@ from collect import RandomPolicy, rollout as collect_rollout
 from controller import Controller
 from evaluate import evaluate
 from market import MarketParams, TrueMarket
-from run_experiment import ExplorePolicy, PenalisedDreamMarket, done_row_audit, impact_slopes
+from run_experiment import ExplorePolicy, PenalisedDreamMarket, done_row_audit, impact_slopes, sign_test_p, t_tail_2sided
 from world_model import DreamMarket, Ensemble
 
 P = MarketParams()
@@ -92,3 +92,10 @@ def test_mean_se():
     d = mean_se([1.0, 2.0, 3.0, 4.0])
     assert d["mean"] == 2.5 and d["n"] == 4
     assert d["se"] == pytest.approx(np.std([1, 2, 3, 4], ddof=1) / 2)
+
+
+def test_sign_test_and_t_tail():
+    assert sign_test_p(5, 5) == pytest.approx(1 / 32)
+    assert sign_test_p(4, 5) == pytest.approx(6 / 32)
+    assert t_tail_2sided(2.0, 4) == pytest.approx(0.1161, abs=1e-4)
+    assert t_tail_2sided(1.96, 10_000) == pytest.approx(0.05, abs=1e-3)

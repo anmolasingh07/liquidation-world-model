@@ -592,9 +592,7 @@ def write_markdown(R: dict) -> None:
         "",
         "## Conclusions",
         "",
-        "Points 1-2 are diagnostics of the data and models. Points 3-7 compare single controllers trained with seed 0. "
-        "Points 8-9 say which comparisons hold across 5 training seeds.",
-        "",
+        *bottom_line(R),
         *conclusions(R),
         "",
         *seed_section(R),
@@ -820,47 +818,84 @@ def conclusions(R: dict) -> list[str]:
         f"{f(R['step6']['m_main']['world_model'])}; its dream underestimates E[IS] ({f(R['step6']['m_all']['dream_mean'])} vs "
         f"real {f(R['step6']['m_all']['real_mean'])}). Its gamma is not significant (point 2), and the done rows are recorded "
         "correctly (point 1), so neither explains this. The mechanism is untested.",
-        "",
         *seed_conclusion(R),
     ]
 
 
+def t_tail_2sided(t: float, df: int) -> float:
+    """P(|T| > t) for Student's t with `df` degrees of freedom (numerical integration of the density)."""
+    from math import gamma, pi, sqrt
+    x = np.linspace(0.0, t, 200_001)
+    pdf = gamma((df + 1) / 2) / (sqrt(df * pi) * gamma(df / 2)) * (1 + x ** 2 / df) ** (-(df + 1) / 2)
+    return float(1 - 2 * np.trapezoid(pdf, x))
+
+
+def sign_test_p(k: int, n: int) -> float:
+    """One-sided sign test: P(at least k of n paired differences share a sign) under a fair coin."""
+    from math import comb
+    return sum(comb(n, i) for i in range(k, n + 1)) / 2 ** n
+
+
 def seed_conclusion(R: dict) -> list[str]:
     if "seed_study" not in R:
-        return ["Caveat: each controller is one CMA-ES run (seed 0); run-to-run training noise was not measured, so "
+        return ["", "Caveat: each controller is one CMA-ES run (seed 0); run-to-run training noise was not measured, so "
                 "differences of a few hundred $ between controllers should not be over-read."]
+    return []
+
+
+def bottom_line(R: dict) -> list[str]:
+    """Plain-language conclusions from the seed study (empty without one)."""
+    if "seed_study" not in R:
+        return []
     S = R["seed_study"]
-    lab = lambda c: STUDY_LABELS[c]
-    pos = [c for c, d in S["summary"].items() if d["gt_zero_2se"]]
-    sig = [c for c in S["comparisons"] if c["significant_2se"]]
-    non = [c for c in S["comparisons"] if not c["significant_2se"]]
-    g, sm = S["gaps"], S["summary"]
-    v01, v10, e01 = g["variance_T0.1"], g["variance_T1.0"], g["epistemic_T0.1"]
-    above = sum(a > b for a, b in zip(v01, v10))
-    epi = [c for c in S["comparisons"] if c["a"].startswith("epistemic_T") and c["b"].startswith("epistemic_T")
-           and "beta" not in c["b"]]
+    g, sm, n = S["gaps"], S["summary"], len(S["seeds"])
     by = {(c["a"], c["b"]): c for c in S["comparisons"]}
     pmc = lambda a, b: f"{by[(a, b)]['diff_b_minus_a']:+,.0f} ± {by[(a, b)]['se']:,.0f}"
-    sg = lambda a, b: "significant" if by[(a, b)]["significant_2se"] else "not significant"
-    n_epi = sum(c["significant_2se"] for c in epi)
-    pen_all = [("beta = 0.5", "epistemic_T1.0_beta0.5", 5), ("M_all", "m_all_epistemic_T1.0", 7)]
+    near = ["variance_T1.0", *(f"epistemic_T{t}" for t in TEMPERATURES if t != 0.1), "epistemic_T1.0_beta0.5", "loop_round0"]
+    lo, hi = (round(fn(sm[c]["mean"] for c in near) / 50) * 50 for fn in (min, max))
+    groups = {
+        "the ensemble penalty (beta = 0.5 vs 0, epistemic T = 1.0)": [("epistemic_T1.0", "epistemic_T1.0_beta0.5")],
+        "dream mode at T = 1 (variance vs epistemic)": [("variance_T1.0", "epistemic_T1.0")],
+        "epistemic temperature (all 6 pairs of T)": [(c["a"], c["b"]) for c in S["comparisons"]
+                                                     if c["a"].startswith("epistemic_T") and c["b"].startswith("epistemic_T")
+                                                     and "beta" not in c["b"]],
+        "M_all vs M_main (epistemic T = 1.0)": [("epistemic_T1.0", "m_all_epistemic_T1.0")],
+    }
+    def group_text(name, pairs):
+        k = sum(by[p]["significant_2se"] for p in pairs)
+        vals = pmc(*pairs[0]) if len(pairs) == 1 else f"largest |difference| {max((by[p] for p in pairs), key=lambda c: abs(c['diff_b_minus_a']))['diff_b_minus_a']:+,.0f}"
+        return f"{name}: {vals}" + ("" if k == 0 else f" ({k}/{len(pairs)} pass 2 SE)")
+    loop = [(c["a"], c["b"]) for c in S["comparisons"] if c["a"].startswith("loop") and c["b"].startswith("loop")]
+    loop_sig = [p for p in loop if by[p]["significant_2se"]]
+    v01, v10 = g["variance_T0.1"], g["variance_T1.0"]
+    k = sum(a > b for a, b in zip(v01, v10))
+    top = int(np.argmax(v01))
+    rest = [v for i, v in enumerate(v01) if i != top]
+    n_tests, n_pass = len(S["comparisons"]), sum(c["significant_2se"] for c in S["comparisons"])
+    fp = t_tail_2sided(2.0, n - 1)
     return [
-        f"8. **Seed study ({len(S['seeds'])} independent training seeds; points 3-7 above are seed 0 only).** "
-        f"Variance-mode T = 0.1 gaps are {', '.join(f'{v:,.0f}' for v in v01)} (mean {sm['variance_T0.1']['mean']:,.0f} ± "
-        f"{sm['variance_T0.1']['se']:,.0f}; largest at seed {int(np.argmax(v01))}: {max(v01):,.0f}); it is larger than T = 1.0's "
-        f"in {above}/{len(v01)} seeds. Paired by seed, T = 1.0 minus T = 0.1 is {pmc('variance_T0.1', 'variance_T1.0')} "
-        f"({sg('variance_T0.1', 'variance_T1.0')} at 2 SE), and epistemic T = 0.1 minus variance T = 0.1 is "
-        f"{pmc('variance_T0.1', 'epistemic_T0.1')} ({sg('variance_T0.1', 'epistemic_T0.1')}). "
-        f"In epistemic mode {n_epi}/{len(epi)} temperature pairs differ at 2 SE (mean gaps "
-        f"{min(sm[f'epistemic_T{t}']['mean'] for t in TEMPERATURES):,.0f}-"
-        f"{max(sm[f'epistemic_T{t}']['mean'] for t in TEMPERATURES):,.0f}). Against epistemic T = 1.0: "
-        + "; ".join(f"{name} {pmc('epistemic_T1.0', c)} ({sg('epistemic_T1.0', c)}"
-                    + ("" if by[('epistemic_T1.0', c)]["significant_2se"] else ", so this effect is not established")
-                    + ")" for name, c, pt in pen_all) + ".",
-        "9. **Significant at 2 SE** (paired by seed): "
-        + ("; ".join(f"{lab(c['b'])} vs {lab(c['a'])}: {c['diff_b_minus_a']:+,.0f} ± {c['se']:,.0f}" for c in sig) or "none")
-        + f". All other {len(non)} comparisons are within 2 SE. world_model gap > 0 at 2 SE: "
-        + (", ".join(f"{lab(c)} ({sm[c]['mean']:,.0f} ± {sm[c]['se']:,.0f})" for c in pos) or "none") + ".",
+        f"**Bottom line ({n} independent training seeds, same {N_EVAL:,} CRN paths; mean ± SE across seeds).**",
+        "",
+        f"- **Dream-trained controllers cost about {lo:,}-{hi:,} more than C_real at T near 1** (world_model gap; "
+        + ", ".join(f"{STUDY_LABELS[c]} {sm[c]['mean']:,.0f} ± {sm[c]['se']:,.0f}" for c in near)
+        + f"; C_real {mean_se(S['c_real'])['mean']:,.0f} ± {mean_se(S['c_real'])['se']:,.0f}).",
+        "- **No significant effect** (paired by seed, 2 SE) of: "
+        + "; ".join(group_text(name, pairs) for name, pairs in groups.items())
+        + f"; or the learning loop: {len(loop_sig)}/{len(loop)} round comparisons pass, "
+        + ", ".join(f"{STUDY_LABELS[b].split(' (')[0]} vs {STUDY_LABELS[a].split(' (')[0]} {pmc(a, b)}" for a, b in loop_sig)
+        + f", in opposite directions, and round 3 vs round 0 is {pmc('loop_round0', 'loop_round3')}, so the loop has no net effect.",
+        f"- **Variance-mode T = 0.1 is worse than T = 1.0 in {k} of {n} seeds** (one-sided sign test p = "
+        f"{sign_test_p(k, n):.3g} = 1/{round(1 / sign_test_p(k, n))}), but the size of its mean gap "
+        f"({sm['variance_T0.1']['mean']:,.0f} ± {sm['variance_T0.1']['se']:,.0f}) is driven by seed {top} "
+        f"({v01[top]:,.0f}; the other seeds are {min(rest):,.0f}-{max(rest):,.0f}, mean {np.mean(rest):,.0f}). "
+        f"The paired 2-SE test does not pass ({pmc('variance_T0.1', 'variance_T1.0')}).",
+        f"- **{n_pass} passes out of {n_tests} tests are consistent with chance.** With {n} seeds, |mean| > 2 SE is a t-test with "
+        f"{n - 1} df and a false-positive rate of {fp:.1%}, so about {n_tests * fp:.1f} of {n_tests} null comparisons would "
+        "pass by chance (the tests share controllers, so they are not independent).",
+        "",
+        "Points 1-2 below diagnose the data and models; points 3-7 compare single controllers trained with seed 0 and "
+        "their between-controller differences are not established unless the bottom line says so.",
+        "",
     ]
 
 
