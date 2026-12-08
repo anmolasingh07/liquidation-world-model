@@ -24,10 +24,22 @@
     impact.permanent_learned.push(P.gamma * m * (0.85 - 0.45 * beyond));
   }
 
+  // Shares still held after each turn, shaped so that `half` of them are left halfway through the day.
+  function held(half) {
+    var p = Math.log(1 - half) / Math.log(0.5), x = [], lo = [], hi = [];
+    for (var j = 0; j <= P.N; j++) {
+      var v = P.X * (1 - Math.pow(j / P.N, p)), w = 3000 * Math.sin(Math.PI * j / P.N);
+      x.push(v); lo.push(Math.max(0, v - w)); hi.push(Math.min(P.X, v + w));
+    }
+    return { x: x, range: [lo, hi] };
+  }
+
   // Gap split: world_model = real - c_real, optimiser = c_real - optimum.
   function robots(key, rows) {
     return rows.map(function (r) {
-      var o = { dream: r[1], real: r[2], real_range: [r[2] - r[3], r[2] + r[3]], world_model: r[2] - 34000, optimiser: 34000 - 33500 };
+      var h = held(r[4]);
+      var o = { dream: r[1], real: r[2], real_range: [r[2] - r[3], r[2] + r[3]], world_model: r[2] - 34000, optimiser: 34000 - 33500,
+                holdings: h.x, holdings_range: h.range };
       o[key] = r[0];
       if (key === "beta") o.dial = 1.0;
       return o;
@@ -42,9 +54,21 @@
     impact: impact,
     optimum: 33500,
     c_real: 34000,
-    // [dial or beta, dream score, real score, half-width of the range across 5 practice runs]
-    wobble_dial: robots("dial", [[0.1, 26000, 60000, 6000], [0.5, 32000, 35000, 900], [1.0, 35500, 35500, 700], [1.5, 38000, 37000, 1100]]),
-    doubt_dial: robots("dial", [[1, 35500, 35500, 700], [2, 36800, 35100, 600], [4, 38200, 35900, 900]]),
-    penalty: robots("beta", [[0, 35500, 35500, 700], [0.5, 37000, 34900, 500], [2, 38500, 35600, 800]])
+    // [dial or beta, dream score, real score, half-width of the range across 5 practice runs, share left halfway]
+    wobble_dial: robots("dial", [[0.1, 26000, 60000, 6000, 0.95], [0.5, 32000, 35000, 900, 0.55], [1.0, 35500, 35500, 700, 0.36], [1.5, 38000, 37000, 1100, 0.22]]),
+    doubt_dial: robots("dial", [[1, 35500, 35500, 700, 0.36], [2, 36800, 35100, 600, 0.33], [4, 38200, 35900, 900, 0.27]]),
+    penalty: robots("beta", [[0, 35500, 35500, 700, 0.36], [0.5, 37000, 34900, 500, 0.31], [2, 38500, 35600, 800, 0.26]]),
+    // What the 5 apprentices learned: sigma (price wobble), eta (instant selling cost), gamma (lasting price drop).
+    learned: {
+      sigma: { learned: 0.497, range: [0.489, 0.506] },
+      eta: { learned: 1.99e-5, range: [1.96e-5, 2.02e-5] },
+      gamma: { learned: 1.0e-6, range: [-1.4e-6, 3.5e-6] }
+    },
+    learning_loop: [
+      { round: 1, real: 40200, real_range: [38900, 41600] },
+      { round: 2, real: 35800, real_range: [35000, 36700] },
+      { round: 3, real: 36300, real_range: [35400, 37300] }
+    ],
+    all_trades: { real: 37700, real_range: [36600, 38900] }
   };
 })(this);

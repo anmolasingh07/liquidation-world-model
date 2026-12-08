@@ -14,7 +14,7 @@
 <header class="masthead">
   <p class="kicker">liquidation-world-model, explained</p>
   <h1>Selling 100,000 shares before the bell</h1>
-  <p class="byline">Seven short chapters. Every picture is computed from the project's own model, so you can poke at it.</p>
+  <p class="byline">Eight short chapters. Every picture is computed from the project's own model, so you can poke at it.</p>
 </header>
 
 <main>
@@ -144,6 +144,14 @@
     <div class="chart-box"><canvas id="chart5" aria-label="Learned against true price drop for trades up to half of all shares"></canvas></div>
   </figure>
   <p class="notice" id="ch5-notice"></p>
+  <aside class="card" id="card5">
+    <p class="placeholder-tag" hidden></p>
+    <h3>What the apprentice learned</h3>
+    <p class="card-key"><span class="mk mk-true"></span>real <span class="market">market</span> <span class="mk mk-range"></span>what the apprentice learned, with its
+      <span class="term" data-tip="Range across the 5 apprentices: the lowest and highest answer among the five apprentices trained on the same trades.">range across the 5 apprentices</span></p>
+    <div class="strips" id="learned5"></div>
+    <p class="card-why" id="why5"></p>
+  </aside>
 </section>
 
 <section class="chapter" id="ch6">
@@ -169,8 +177,23 @@
       <div><span class="key key-ink dashed"></span><span class="stat-num" id="opt6-out"></span><span class="stat-lbl">the perfect plan, for comparison</span></div>
     </div>
     <div class="chart-box"><canvas id="chart6" aria-label="Dream score against real score for each robot"></canvas></div>
+    <h3 class="fig-sub">Shares still held during the day by the selected trader</h3>
+    <div class="readouts legend">
+      <div><span class="key key-you"></span><span class="stat-lbl">the selected <span class="you">trader</span></span></div>
+      <div><span class="key key-ink dashed"></span><span class="stat-lbl">the perfect plan</span></div>
+      <div><span class="key key-box band"></span><span class="stat-lbl"><span class="term" data-tip="range across 5 practice runs">range across 5 practice runs</span></span></div>
+    </div>
+    <p class="annot" id="annot6"></p>
+    <div class="chart-box short"><canvas id="chart6b" aria-label="Shares still held by the selected trader against the perfect plan"></canvas></div>
   </figure>
   <p class="notice" id="ch6-notice"></p>
+  <div class="steps-box" id="steps6">
+    <h3>Why the calmest wobble dial trader did so badly</h3>
+    <ol class="steps">
+      <li id="step6a"></li>
+      <li id="step6b"></li>
+    </ol>
+  </div>
 </section>
 
 <section class="chapter" id="ch7">
@@ -185,14 +208,37 @@
       <span class="ctl-label item-label">Wobble dial</span>
       <div class="seg items" role="group" aria-label="Robot"></div>
     </div>
-    <div class="readouts" aria-live="polite">
+    <div class="readouts four" aria-live="polite">
       <div><span class="key key-box wm"></span><span class="stat-num" id="wm7-out"></span><span class="stat-lbl"><span class="term" data-tip="The dream's fault: how much more the dream-trained robot pays than a robot that practised in the real market.">the dream's fault</span></span></div>
       <div><span class="key key-box opt"></span><span class="stat-num" id="opt7-out"></span><span class="stat-lbl"><span class="term" data-tip="The practice's fault: how much more even the real-market robot pays than the perfect plan, because practice is never perfect.">the practice's fault</span></span></div>
       <div><span class="key key-none"></span><span class="stat-num" id="tot7-out"></span><span class="stat-lbl">total gap to the perfect plan</span></div>
+      <div><span class="key key-box range"></span><span class="stat-num" id="range7-out"></span><span class="stat-lbl"><span class="term" data-tip="range across 5 practice runs">range across 5 practice runs</span></span></div>
     </div>
     <div class="chart-box short"><canvas id="chart7" aria-label="Gap to the perfect plan split into the dream's fault and the practice's fault"></canvas></div>
   </figure>
   <p class="notice" id="ch7-notice"></p>
+  <aside class="card" id="unknowns7">
+    <p class="placeholder-tag" hidden></p>
+    <h3>Honest unknowns</h3>
+    <p class="card-key"><span class="mk mk-ref"></span>the perfect plan <span class="mk mk-range"></span>real cost, with its
+      <span class="term" data-tip="range across 5 practice runs">range across 5 practice runs</span></p>
+    <p id="loop7-txt"></p>
+    <div class="strips" id="loop7"></div>
+    <p id="all7-txt"></p>
+    <div class="strips" id="all7"></div>
+  </aside>
+</section>
+
+<section class="chapter" id="ch8">
+  <h2><span class="num">8</span>What we learned</h2>
+  <div class="takeaways">
+    <h3>What a world model is</h3>
+    <p>A world model is a computer's own copy of how something works, learned only by watching it. Once it has one, it can practise inside that copy, a dream, as often as it likes without paying for mistakes.</p>
+    <h3>What this one proved</h3>
+    <p id="proved8"></p>
+    <h3>Why it can't trade a real market yet</h3>
+    <p>The apprentice learned how much selling pushes the price down by watching big sales, and in a real market the only way to see your own price push is to place big orders yourself. Only large firms place orders that big, so for everyone else the trades this dream needs to learn from do not exist.</p>
+  </div>
 </section>
 
 </main>

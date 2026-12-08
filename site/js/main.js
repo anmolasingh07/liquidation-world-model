@@ -347,18 +347,27 @@
     id: "rangeBars",
     afterDatasetsDraw: function (chart, args, opts) {
       if (opts.datasetIndex === undefined) return;
-      var ds = chart.data.datasets[opts.datasetIndex], meta = chart.getDatasetMeta(opts.datasetIndex), y = chart.scales.y, ctx = chart.ctx;
+      var ds = chart.data.datasets[opts.datasetIndex], meta = chart.getDatasetMeta(opts.datasetIndex), ctx = chart.ctx;
+      var flat = chart.options.indexAxis === "y", s = flat ? chart.scales.x : chart.scales.y;
       if (!ds.ranges) return;
       ctx.save();
+      ctx.fillStyle = alpha(C.ink, 0.16);
+      ctx.strokeStyle = alpha(C.ink, 0.55);
+      ctx.lineWidth = 1.5;
       meta.data.forEach(function (bar, i) {
         var r = ds.ranges[i];
         if (!r) return;
-        var top = y.getPixelForValue(r[1]), bot = y.getPixelForValue(r[0]), w = Math.max(6, bar.width * 0.3), x0 = bar.x - w / 2;
-        ctx.fillStyle = alpha(C.ink, 0.16);
-        ctx.fillRect(x0, top, w, bot - top);
-        ctx.strokeStyle = alpha(C.ink, 0.55);
-        ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.moveTo(x0, top); ctx.lineTo(x0 + w, top); ctx.moveTo(x0, bot); ctx.lineTo(x0 + w, bot); ctx.stroke();
+        var a = s.getPixelForValue(r[0]), b = s.getPixelForValue(r[1]);
+        var w = Math.max(6, (flat ? bar.height : bar.width) * 0.3), c0 = (flat ? bar.y : bar.x) - w / 2;
+        ctx.beginPath();
+        if (flat) {
+          ctx.fillRect(a, c0, b - a, w);
+          ctx.moveTo(a, c0); ctx.lineTo(a, c0 + w); ctx.moveTo(b, c0); ctx.lineTo(b, c0 + w);
+        } else {
+          ctx.fillRect(c0, b, w, a - b);
+          ctx.moveTo(c0, b); ctx.lineTo(c0 + w, b); ctx.moveTo(c0, a); ctx.lineTo(c0 + w, a);
+        }
+        ctx.stroke();
       });
       ctx.restore();
     }
@@ -378,6 +387,47 @@
       ctx.restore();
     }
   });
+
+  /* Dotted guide at one x index, with a dot on each listed line dataset. */
+  Chart.register({
+    id: "halfMark",
+    afterDatasetsDraw: function (chart, args, opts) {
+      if (opts.i === undefined) return;
+      var a = chart.chartArea, ctx = chart.ctx, px = chart.scales.x.getPixelForValue(opts.i);
+      ctx.save();
+      ctx.strokeStyle = C.ink2; ctx.lineWidth = 1; ctx.setLineDash([2, 3]);
+      ctx.beginPath(); ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke();
+      ctx.setLineDash([]);
+      (opts.datasets || []).forEach(function (d) {
+        var pt = chart.getDatasetMeta(d).data[opts.i];
+        if (!pt) return;
+        ctx.fillStyle = chart.data.datasets[d].borderColor;
+        ctx.beginPath(); ctx.arc(pt.x, pt.y, 4.5, 0, 2 * Math.PI); ctx.fill();
+      });
+      ctx.fillStyle = C.ink2; ctx.font = "12px " + C.sans; ctx.textAlign = "left";
+      ctx.fillText("halfway", px + 5, a.top + 12);
+      ctx.restore();
+    }
+  });
+
+  /* Rows of dot + faint range, optionally with a reference tick, on a shared [lo, hi] scale. */
+  function strips(el, rows, lo, hi) {
+    el.innerHTML = "";
+    rows.forEach(function (r) {
+      var l = r.lo !== undefined ? r.lo : lo, h = r.hi !== undefined ? r.hi : hi;
+      function pos(v) { return Math.max(0, Math.min(100, (v - l) / (h - l) * 100)); }
+      var t = '<div class="strip-name">' + r.name + (r.sub ? "<small>" + r.sub + "</small>" : "") + '</div><div class="strip-track">';
+      if (r.range) t += '<span class="strip-band" style="left:' + pos(r.range[0]) + "%;width:" + (pos(r.range[1]) - pos(r.range[0])) + '%"></span>';
+      if (r.ref !== undefined) t += '<span class="strip-true' + (r.refInk ? " ref" : "") + '" style="left:' + pos(r.ref) + '%"></span>';
+      t += '<span class="strip-dot" style="left:' + pos(r.value) + '%"></span></div><div class="strip-val">' + r.valTxt +
+        (r.subTxt ? "<small>" + r.subTxt + "</small>" : "") + "</div>";
+      var d = document.createElement("div");
+      d.className = "strip" + (r.on ? " on" : "");
+      d.innerHTML = t;
+      el.appendChild(d);
+    });
+  }
+  function kRange(r) { return "$" + (r[0] / 1000).toFixed(1) + "k–" + (r[1] / 1000).toFixed(1) + "k"; }
 
   function interp(xs, ys, x) {
     if (x <= xs[0]) return ys[0];
@@ -453,12 +503,13 @@
     var groups = robotGroups(R), RR = R;
     if (!groups.length) { RR = window.LWM_PLACEHOLDER; groups = robotGroups(RR); }
     var ph67 = !!RR.placeholder, mark67 = ph67 ? "PLACEHOLDER" : null, tail67 = ph67 ? " (placeholder numbers)" : "";
-    ["fig4", "fig5", "fig6", "fig7"].forEach(function (id) {
-      var fig = $(id), tag = fig.querySelector(".placeholder-tag"), p = id === "fig6" || id === "fig7" ? ph67 : ph;
+    ["fig4", "fig5", "card5", "fig6", "fig7", "unknowns7"].forEach(function (id) {
+      var fig = $(id), tag = fig.querySelector(".placeholder-tag"), p = /6|7/.test(id) ? ph67 : ph;
       fig.classList.toggle("is-placeholder", p);
       tag.hidden = !p;
       tag.textContent = ph ? "Placeholder data: site/data/results.json does not exist yet, so the numbers in this picture are invented."
         : "Placeholder data: site/data/results.json has no dream results yet, so the numbers in this picture are invented.";
+      if (fig.tagName === "ASIDE") tag.textContent = tag.textContent.replace("this picture", "this box");
     });
     var maxTried = R.max_tried_pct || 10, triedTxt = String(+maxTried.toFixed(1));
     var imp = R.impact, xs = imp.trade_pct;
@@ -562,8 +613,31 @@
         " at a " + triedTxt + "% sale, which it has seen, but by " + off("fill", xmax) + " at " + xmax + "%, which it never has" + tail + ".";
     })();
 
+    /* Chapter 5 card: what the apprentice learned, in plain units, against market.py's true values */
+    (function card5() {
+      var L = R.learned || {};
+      var spec = [
+        { k: "sigma", name: "Price wobble", sub: "learned almost exactly", unit: function (v) { return v; },
+          txt: function (v) { return "$" + fmt(v, 3) + " a turn"; } },
+        { k: "eta", name: "Instant selling cost", sub: "learned precisely", unit: function (v) { return v * 5000 * 5000 / P.tau; },
+          txt: function (v) { return money(v) + " to sell 5,000 at once"; } },
+        { k: "gamma", name: "Lasting price drop", sub: "too small to measure from this data", unit: function (v) { return v * 10000; },
+          txt: function (v) { return money(v, 3) + " a share per 10,000 sold"; } }
+      ];
+      var rows = spec.filter(function (s) { return L[s.k]; }).map(function (s) {
+        var t = s.unit(P[s.k]), l = L[s.k];
+        return { name: s.name, sub: s.sub, value: s.unit(l.learned), range: l.range && l.range.map(s.unit), ref: t, lo: 0, hi: 2 * t,
+                 valTxt: s.txt(s.unit(l.learned)), subTxt: "real market: " + s.txt(t).replace(/ (a turn|to sell.*|a share.*)$/, "") };
+      });
+      if (!rows.length) { $("learned5").textContent = "Not in site/data/results.json yet."; }
+      else strips($("learned5"), rows);
+      var half = P.N / 2, withG = AC.optimalHoldings(P)[half] / P.X, noG = AC.optimalHoldings(AC.params({ gamma: 0 }))[half] / P.X;
+      $("why5").innerHTML = "<strong>Why that barely matters:</strong> every plan pays about the same for the lasting drop, whatever order it sells in, so it hardly moves the perfect plan. " +
+        "Halfway through the day the perfect plan holds " + pct(withG, 1) + " of the shares; a plan that ignores the lasting drop completely holds " + pct(noG, 1) + ".";
+    })();
+
     function itemLabels(g) { return g.rows.map(function (r) { return String(r[g.key]); }); }
-    function startItem(g) { return Math.max(0, g.rows.findIndex(function (r) { return g.key === "beta" ? r.beta === 0.5 : r.dial === 1; })); }
+    function startItem(g) { return g.key === "beta" ? Math.max(0, g.rows.findIndex(function (r) { return r.beta === 0.5; })) : 0; }
     function setPressed(sel, i) {
       document.querySelectorAll(sel + " button").forEach(function (b, j) { b.classList.toggle("on", j === i); b.setAttribute("aria-pressed", j === i); });
     }
@@ -609,9 +683,43 @@
           onClick: function (e, els) { if (els.length) picker.setItem(els[0].index); }
         }
       });
+      var perfect = AC.optimalHoldings(P), half = P.N / 2, turns = perfect.map(function (v, j) { return j; });
+      function heldPct(a) { return a.map(function (v) { return 100 * v / P.X; }); }
+      var hold = new Chart($("chart6b"), {
+        type: "line",
+        data: { labels: turns, datasets: [
+          { label: "low", data: [], borderWidth: 0, pointRadius: 0, fill: false },
+          { label: "range across 5 practice runs", data: [], borderWidth: 0, pointRadius: 0, fill: "-1", backgroundColor: alpha(C.you, 0.16) },
+          { label: "the perfect plan", data: heldPct(perfect), borderColor: C.ink, borderDash: [6, 4], borderWidth: 2 },
+          { label: "the selected trader", data: [], borderColor: C.you }
+        ] },
+        options: {
+          interaction: { mode: "index", intersect: false },
+          scales: {
+            x: { title: axisTitle("turn of the trading day"), grid: { display: false }, ticks: { autoSkip: false, callback: function (v) { return v % 5 ? "" : v; } } },
+            y: { min: 0, max: 100, title: axisTitle("shares still held"), ticks: { stepSize: 25, callback: function (v) { return v + "%"; } } }
+          },
+          plugins: {
+            watermark: { text: mark67 }, halfMark: { i: half, datasets: [2, 3] },
+            tooltip: { filter: function (it) { return it.datasetIndex >= 2; }, callbacks: {
+              title: function (items) { return "after turn " + items[0].label; },
+              label: function (it) { return " " + it.dataset.label + ": " + fmt(it.parsed.y, 0) + "% held"; } } }
+          }
+        }
+      });
+      function drawHold(r) {
+        var h = r.holdings, hr = r.holdings_range;
+        hold.data.datasets[3].data = h ? heldPct(h) : [];
+        hold.data.datasets[0].data = hr ? heldPct(hr[0]) : [];
+        hold.data.datasets[1].data = hr ? heldPct(hr[1]) : [];
+        hold.update();
+        $("annot6").innerHTML = h ? "<strong>Selected trader:</strong> still holding " + pct(h[half] / P.X, 0) + " halfway through the day; the perfect plan holds " +
+          pct(perfect[half] / P.X, 0) + "." : "This trader's holdings are not in site/data/results.json yet.";
+      }
       var picker = robotPicker($("fig6"), draw);
       function draw(gi, i) {
         var g = groups[gi], rows = g.rows;
+        drawHold(rows[i]);
         chart.data.labels = itemLabels(g);
         chart.options.scales.x.title.text = g.axis;
         chart.data.datasets[0].data = rows.map(function (r) { return r.dream; });
@@ -645,6 +753,23 @@
           : "every " + g.name + " robot paid the real market no more than its dream promised, so this dream was never too kind") + tail67 + ".";
       }
       draw.apply(null, picker.get());
+
+      var wob = groups.filter(function (g) { return g.name === "wobble dial dream"; })[0];
+      $("steps6").hidden = !wob;
+      if (wob) {
+        var calm = wob.rows.reduce(function (a, r) { return r.dial < a.dial ? r : a; });
+        var big = calm.max_trade_pct;
+        if (big === undefined && calm.holdings) big = Math.max.apply(null, calm.holdings.slice(1).map(function (v, j) { return 100 * (calm.holdings[j] - v) / P.X; }));
+        $("steps6").querySelector("h3").textContent = "Why the wobble dial " + calm.dial + " trader did so badly";
+        $("step6a").innerHTML = "The dream made holding shares look safe, so it sold late" +
+          (calm.holdings ? ": halfway through the day it still held " + pct(calm.holdings[half] / P.X, 0) + " of its shares, against " + pct(perfect[half] / P.X, 0) + " for the perfect plan." : ".");
+        var more = "";
+        if (big !== undefined && big > maxTried) {
+          more = ": its biggest sale was " + fmt(big, 1) + "% of the shares, past the " + triedTxt + "% the apprentice ever tried. So the dream promised " + money(calm.dream) + ", less than even the perfect plan pays (" +
+            money(RR.optimum) + "), and the real market charged " + money(calm.real);
+        }
+        $("step6b").innerHTML = "Selling late took it into situations the apprentice never saw, where the dream invented bargains" + more + tail67 + ".";
+      }
     })();
 
     /* Chapter 7: gap split into the dream's fault and the practice's fault */
@@ -662,8 +787,12 @@
             y: { stacked: true, grid: { display: false } }
           },
           plugins: {
-            watermark: { text: mark67 },
-            tooltip: { callbacks: { label: function (it) { return " " + it.dataset.label + ": " + money(it.parsed.x); } } }
+            watermark: { text: mark67 }, rangeBars: { datasetIndex: 1 },
+            tooltip: { callbacks: { label: function (it) { return " " + it.dataset.label + ": " + money(it.parsed.x); },
+                                    afterBody: function (items) {
+                                      var r = groups[picker.get()[0]].rows[items[0].dataIndex].real_range;
+                                      return r ? "range across 5 practice runs: " + money(r[0] - RR.optimum) + " to " + money(r[1] - RR.optimum) : "";
+                                    } } }
           },
           onClick: function (e, els) { if (els.length) picker.setItem(els[0].index); }
         }
@@ -674,6 +803,8 @@
         chart.data.labels = itemLabels(g).map(function (l) { return g.short + l; });
         chart.data.datasets[0].data = rows.map(function (r) { return r.world_model; });
         chart.data.datasets[1].data = rows.map(function (r) { return r.optimiser; });
+        chart.data.datasets[1].ranges = rows.map(function (r) { return r.real_range ? r.real_range.map(function (v) { return v - RR.optimum; }) : null; });
+        chart.options.scales.x.suggestedMax = Math.max.apply(null, rows.map(function (r) { return r.real_range ? r.real_range[1] - RR.optimum : 0; }));
         chart.data.datasets[0].backgroundColor = rows.map(function (r, j) { return j === i ? C.ink : alpha(C.ink, 0.55); });
         chart.data.datasets[1].backgroundColor = rows.map(function (r, j) { return j === i ? C.grey : alpha(C.grey, 0.45); });
         chart.options.scales.y.ticks.color = function (c) { return c.index === i ? C.ink : C.ink2; };
@@ -682,6 +813,7 @@
         $("wm7-out").textContent = money(t.world_model);
         $("opt7-out").textContent = money(t.optimiser);
         $("tot7-out").textContent = money(t.world_model + t.optimiser);
+        $("range7-out").textContent = t.real_range ? kRange(t.real_range.map(function (v) { return v - RR.optimum; })) : "not given";
         chart.update();
       }
       draw.apply(null, picker.get());
@@ -692,8 +824,41 @@
       var same = Math.max.apply(null, o) - Math.min.apply(null, o) < 1;
       $("ch7-notice").innerHTML = "<strong>Notice:</strong> " + (same
         ? "the practice's fault is the same " + money(o[0]) + " for every robot because it only depends on the real-market robot, so the robots differ only in the dream's fault, which is smallest for the " +
-          bestName.name + (bestName.key === "beta" ? " at penalty strength " + best.beta : " with the dial at " + best.dial)
+          (bestName.key === "beta" ? "penalty robot at strength " + best.beta : bestName.name + " with the dial at " + best.dial)
         : "the dream's fault changes from robot to robot far more than the practice's fault") + tail67 + ".";
+    })();
+
+    /* Chapter 7: honest unknowns */
+    (function unknowns7() {
+      var wob = groups.filter(function (g) { return g.name === "wobble dial dream"; })[0];
+      var base = wob && wob.rows.filter(function (r) { return r.dial === 1; })[0];
+      var loop = RR.learning_loop || [], all = RR.all_trades;
+      var pts = [RR.optimum];
+      [base, all].concat(loop).forEach(function (r) { if (r) pts = pts.concat(r.real_range || [r.real]); });
+      var lo = Math.min.apply(null, pts), hi = Math.max.apply(null, pts), pad = (hi - lo) * 0.08 || 500;
+      lo -= pad; hi += pad;
+      function row(name, sub, r, on) {
+        return { name: name, sub: sub, value: r.real, range: r.real_range, ref: RR.optimum, refInk: true, on: on,
+                 valTxt: money(r.real), subTxt: r.real_range ? kRange(r.real_range) : "" };
+      }
+      if (loop.length) {
+        $("loop7-txt").innerHTML = "<strong>The learning loop did not settle in " + loop.length + " rounds.</strong> In each round the trader's own real sales were added to the apprentice's data, the apprentice relearned and the trader practised in the dream again, but its real cost went up and down instead of steadily towards the perfect plan" + tail67 + ".";
+        strips($("loop7"), (base ? [row("before the loop", "wobble dial 1", base)] : []).concat(loop.map(function (r) { return row("round " + r.round, "", r); })), lo, hi);
+      } else $("loop7-txt").textContent = "Learning loop: not in site/data/results.json yet.";
+      if (all) {
+        $("all7-txt").innerHTML = "<strong>The apprentice trained on all trades did worse.</strong> Also learning from the forced last-turn sales gave a trader that paid " + money(all.real) +
+          (base ? " in the real market, against " + money(base.real) + " for the usual apprentice," : "") + " for reasons we have not tested yet" + tail67 + ".";
+        strips($("all7"), (base ? [row("usual apprentice", "only the sales it chose", base)] : []).concat([row("all trades", "including forced last-turn sales", all, true)]), lo, hi);
+      } else $("all7-txt").textContent = "Apprentice trained on all trades: not in site/data/results.json yet.";
+    })();
+
+    /* Chapter 8: what this one proved */
+    (function chapter8() {
+      var all = [].concat.apply([], groups.map(function (g) { return g.rows; }));
+      var best = all.reduce(function (a, r) { return r.real < a.real ? r : a; }), worst = all.reduce(function (a, r) { return r.real > a.real ? r : a; });
+      $("proved8").innerHTML = "A trader that practised only inside the dream paid " + money(best.real) + " in the real market, within " + pct((best.real - RR.optimum) / RR.optimum, 1) +
+        " of the perfect plan's " + money(RR.optimum) + ", so a learned copy of the market was good enough to practise in. But the copy can only be trusted for trades like the ones the apprentice saw: with a dream that was too kind, the same method paid " +
+        money(worst.real) + tail67 + ".";
     })();
   }
 
