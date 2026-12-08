@@ -39,14 +39,15 @@
     tip.style.top = top + "px";
   }
   function hideTip() { tip.hidden = true; tipOwner = null; }
-  document.querySelectorAll(".term").forEach(function (el) {
+  function bindTips(root) { root.querySelectorAll(".term").forEach(function (el) {
     el.setAttribute("tabindex", "0");
     el.addEventListener("mouseenter", function () { showTip(el); });
     el.addEventListener("mouseleave", hideTip);
     el.addEventListener("focus", function () { showTip(el); });
     el.addEventListener("blur", hideTip);
     el.addEventListener("click", function (e) { e.stopPropagation(); tipOwner === el ? hideTip() : showTip(el); });
-  });
+  }); }
+  bindTips(document);
   document.addEventListener("click", hideTip);
   document.addEventListener("keydown", function (e) { if (e.key === "Escape") hideTip(); });
   window.addEventListener("scroll", hideTip, { passive: true });
@@ -368,6 +369,17 @@
           ctx.moveTo(c0, b); ctx.lineTo(c0 + w, b); ctx.moveTo(c0, a); ctx.lineTo(c0 + w, a);
         }
         ctx.stroke();
+        var sd = ds.seeds && ds.seeds[i];
+        if (sd) {
+          ctx.fillStyle = alpha(C.ink, 0.85);
+          sd.forEach(function (v, k) {
+            var p = s.getPixelForValue(v), o = c0 + w * (k + 0.5) / sd.length;
+            ctx.beginPath();
+            if (flat) ctx.arc(p, o, 2.5, 0, 2 * Math.PI); else ctx.arc(o, p, 2.5, 0, 2 * Math.PI);
+            ctx.fill();
+          });
+          ctx.fillStyle = alpha(C.ink, 0.16);
+        }
       });
       ctx.restore();
     }
@@ -427,6 +439,7 @@
       el.appendChild(d);
     });
   }
+  function rangeTxt(r) { return Math.max(Math.abs(r[0]), Math.abs(r[1])) < 10000 ? money(r[0]) + "–" + money(r[1]) : kRange(r); }
   function kRange(r) { return "$" + (r[0] / 1000).toFixed(1) + "k–" + (r[1] / 1000).toFixed(1) + "k"; }
 
   function interp(xs, ys, x) {
@@ -494,7 +507,8 @@
     return [
       { name: "wobble dial dream", btn: "wobble dial", rows: R.wobble_dial, key: "dial", item: "Wobble dial", axis: "wobble dial", short: "wobble " },
       { name: "doubt dial dream", btn: "doubt dial", rows: R.doubt_dial, key: "dial", item: "Doubt dial", axis: "doubt dial", short: "doubt " },
-      { name: "penalty", btn: "penalty", rows: R.penalty, key: "beta", item: "Penalty strength", axis: "penalty strength (beta)", short: "beta " }
+      { name: "penalty", btn: "penalty", rows: R.penalty, key: "beta", item: "Penalty strength", axis: "penalty strength (beta)", short: "beta " },
+      { name: "first vs second try", btn: "second try", rows: R.second_try, key: "try", item: "Which", axis: "", short: "" }
     ].filter(function (g) { return g.rows && g.rows.length; });
   }
 
@@ -618,6 +632,11 @@
     /* Chapter 5 card: what the apprentice learned, in plain units, against market.py's true values */
     (function card5() {
       var L = R.learned || {};
+      if (R.learned_range === "2se") {
+        var term = $("card5").querySelector(".card-key .term");
+        term.textContent = "likely range";
+        term.setAttribute("data-tip", "Likely range: the learned number give or take two standard errors, from retraining on reshuffled copies of the same trades.");
+      }
       var spec = [
         { k: "sigma", name: "Price wobble", sub: "learned almost exactly", unit: function (v) { return v; },
           txt: function (v) { return "$" + fmt(v, 3) + " a turn"; } },
@@ -639,8 +658,23 @@
         "Halfway through the day the perfect plan holds " + pct(withG, 1) + " of the shares; a plan that ignores the lasting drop completely holds " + pct(noG, 1) + ".";
     })();
 
+    var TRY = groups.filter(function (g) { return g.key === "try"; })[0], dreams = groups.filter(function (g) { return g.key !== "try"; });
+    var GOT = '<span class="term" data-tip="Give or take: one standard error, how much the average would likely move with 5 different practice runs.">give or take</span>';
+    var FORMULA = '<span class="term" data-tip="Textbook formula: the perfect-plan formula from chapter 3, fed the price wobble and selling costs the apprentice measured from the same practice trades.">textbook formula</span>';
+    var SECOND = '<span class="term" data-tip="Second try: the apprentice learned from practice days that started at every time of day with any amount of shares left, so it saw every situation.">Better practice data</span>';
+    var finding = TRY && (function () {
+      var a = TRY.rows[0], b = TRY.rows[1], f = TRY.rows[2];
+      function worst(r) { return Math.max.apply(null, r.gaps || [r.world_model]); }
+      return {
+        data: SECOND + " removed the bad-luck blowup (the worst of 5 practice runs went from " + money(worst(a)) + " to " + money(worst(b)) +
+          " more than the robot that practised in the real market) but didn't close the small gap: the dream trader still paid " + money(b.world_model) +
+          " more on average, " + GOT + " " + money(b.gap_se) + tail67 + ".",
+        formula: "The " + FORMULA + " still wins in this simple market: fed the numbers the apprentice measured, it paid " + money(f.real) + ", " +
+          money(b.real - f.real) + " less than the dream trader" + tail67 + "."
+      };
+    })();
     function itemLabels(g) { return g.rows.map(function (r) { return String(r[g.key]); }); }
-    function startItem(g) { return g.key === "beta" ? Math.max(0, g.rows.findIndex(function (r) { return r.beta === 0.5; })) : 0; }
+    function startItem(g) { return g.key === "try" ? 1 : g.key === "beta" ? Math.max(0, g.rows.findIndex(function (r) { return r.beta === 0.5; })) : 0; }
     function setPressed(sel, i) {
       document.querySelectorAll(sel + " button").forEach(function (b, j) { b.classList.toggle("on", j === i); b.setAttribute("aria-pressed", j === i); });
     }
@@ -676,11 +710,15 @@
           interaction: { mode: "index", intersect: false },
           plugins: {
             hline: { y: RR.optimum }, watermark: { text: mark67 }, rangeBars: { datasetIndex: 1 },
-            tooltip: { callbacks: { title: function (items) { var g = groups[picker.get()[0]]; return g.name + ", " + g.axis + " " + items[0].label; },
-                                    label: function (it) { return " " + it.dataset.label + ": " + money(it.parsed.y); },
+            tooltip: { filter: function (it) { return it.parsed.y != null; },
+                       callbacks: { title: function (items) { var g = groups[picker.get()[0]]; return g.key === "try" ? g.rows[items[0].dataIndex].try : g.name + ", " + g.axis + " " + items[0].label; },
+                                    label: function (it) {
+                                      var row = groups[picker.get()[0]].rows[it.dataIndex], avg = it.datasetIndex === 1 && row.seeds && row.try ? " (average of 5 practice runs)" : "";
+                                      return " " + it.dataset.label + ": " + money(it.parsed.y) + (it.datasetIndex === 0 && row.dream_seed0_only ? " (first practice run only)" : avg);
+                                    },
                                     afterLabel: function (it) {
                                       var r = it.datasetIndex === 1 && groups[picker.get()[0]].rows[it.dataIndex].real_range;
-                                      return r ? " range across 5 practice runs: " + money(r[0]) + " to " + money(r[1]) : "";
+                                      return r ? " range across 5 practice runs: " + money(r[0]) + " to " + money(r[1]) + "; each dot is one run" : "";
                                     } } }
           },
           onClick: function (e, els) { if (els.length) picker.setItem(els[0].index); }
@@ -723,16 +761,19 @@
       function draw(gi, i) {
         var g = groups[gi], rows = g.rows;
         drawHold(rows[i]);
-        chart.data.labels = itemLabels(g);
+        chart.data.labels = itemLabels(g).map(function (l) { return g.key === "try" ? l.split(" ") : l; });
         chart.options.scales.x.title.text = g.axis;
         chart.data.datasets[0].data = rows.map(function (r) { return r.dream; });
         chart.data.datasets[1].data = rows.map(function (r) { return r.real; });
         chart.data.datasets[1].ranges = rows.map(function (r) { return r.real_range || null; });
+        chart.data.datasets[1].seeds = rows.map(function (r) { return r.seeds || null; });
         chart.options.scales.y.suggestedMax = Math.max.apply(null, rows.map(function (r) { return r.real_range ? r.real_range[1] : r.real; }));
+        var lows = [].concat.apply([], rows.map(function (r) { return [r.dream, r.real].concat(r.real_range || []); })).filter(function (v) { return v != null; });
+        chart.options.scales.y.min = g.key === "try" ? 1000 * Math.floor((Math.min.apply(null, lows) - 1500) / 1000) : 0;
         chart.data.datasets[0].backgroundColor = rows.map(function (r, j) { return j === i ? C.dreamFill : alpha(C.ink, 0.06); });
         chart.data.datasets[0].borderColor = rows.map(function (r, j) { return j === i ? C.ink : alpha(C.ink, 0.45); });
         chart.data.datasets[1].backgroundColor = rows.map(function (r, j) { return j === i ? C.market : alpha(C.market, 0.4); });
-        $("dream6-out").textContent = money(rows[i].dream);
+        $("dream6-out").textContent = rows[i].dream == null ? "no dream" : money(rows[i].dream);
         $("real6-out").textContent = money(rows[i].real);
         var rr = rows[i].real_range;
         $("range6-out").textContent = rr ? "$" + (rr[0] / 1000).toFixed(1) + "k–" + (rr[1] / 1000).toFixed(1) + "k" : "not given";
@@ -741,6 +782,7 @@
         notice(g);
       }
       function notice(g) {
+        if (g.key === "try") { $("ch6-notice").innerHTML = "<strong>Notice:</strong> " + finding.data; bindTips($("ch6-notice")); return; }
         if (g.key === "beta") {
           var b = g.rows.reduce(function (a, r) { return r.real < a.real ? r : a; });
           $("ch6-notice").innerHTML = "<strong>Notice:</strong> with penalty strength " + b.beta + " the robot paid the least in the real market (" + money(b.real) +
@@ -774,7 +816,8 @@
         type: "bar",
         data: { labels: [], datasets: [
           { label: "the dream's fault", data: [] },
-          { label: "the practice's fault", data: [] }
+          { label: "the practice's fault", data: [] },
+          { label: "the textbook formula's gap", data: [], minBarLength: 3 }
         ] },
         options: {
           indexAxis: "y",
@@ -784,51 +827,56 @@
           },
           plugins: {
             watermark: { text: mark67 }, rangeBars: { datasetIndex: 1 },
-            tooltip: { callbacks: { label: function (it) { return " " + it.dataset.label + ": " + money(it.parsed.x); },
+            tooltip: { filter: function (it) { return it.parsed.x != null; },
+                       callbacks: { label: function (it) { return " " + it.dataset.label + ": " + money(it.parsed.x); },
                                     afterBody: function (items) {
-                                      var r = groups[picker.get()[0]].rows[items[0].dataIndex].real_range;
-                                      return r ? "range across 5 practice runs: " + money(r[0] - RR.optimum) + " to " + money(r[1] - RR.optimum) : "";
+                                      var row = groups[picker.get()[0]].rows[items[0].dataIndex], r = row.real_range;
+                                      return (row.gap_se ? "dream's fault, average of 5 runs, give or take " + money(row.gap_se) + "\n" : "") +
+                                        (r ? "range across 5 practice runs: " + money(r[0] - RR.optimum) + " to " + money(r[1] - RR.optimum) + "; each dot is one run" : "");
                                     } } }
           },
           onClick: function (e, els) { if (els.length) picker.setItem(els[0].index); }
         }
       });
+      var all = [].concat.apply([], dreams.map(function (g) { return g.rows; }));
+      var o = all.map(function (t) { return t.optimiser; });
+      var best = all.reduce(function (a, r) { return r.world_model < a.world_model ? r : a; });
+      var bestName = dreams.filter(function (g) { return g.rows.indexOf(best) >= 0; })[0];
+      var same = Math.max.apply(null, o) - Math.min.apply(null, o) < 1;
+      var usual = "<strong>Notice:</strong> " + (same
+        ? "the practice's fault is the same " + money(o[0]) + " for every robot because it only depends on the real-market robot, so the robots differ only in the dream's fault, which is smallest for the " +
+          (bestName.key === "beta" ? "penalty robot at strength " + best.beta : bestName.name + " with the dial at " + best.dial)
+        : "the dream's fault changes from robot to robot far more than the practice's fault") + tail67 + ".";
       var picker = robotPicker($("fig7"), draw);
       function draw(gi, i) {
         var g = groups[gi], rows = g.rows;
         chart.data.labels = itemLabels(g).map(function (l) { return g.short + l; });
         chart.data.datasets[0].data = rows.map(function (r) { return r.world_model; });
         chart.data.datasets[1].data = rows.map(function (r) { return r.optimiser; });
+        chart.data.datasets[2].data = rows.map(function (r) { return r.formula ? r.gap : null; });
         chart.data.datasets[1].ranges = rows.map(function (r) { return r.real_range ? r.real_range.map(function (v) { return v - RR.optimum; }) : null; });
+        chart.data.datasets[1].seeds = rows.map(function (r) { return r.seeds ? r.seeds.map(function (v) { return v - RR.optimum; }) : null; });
         chart.options.scales.x.suggestedMax = Math.max.apply(null, rows.map(function (r) { return r.real_range ? r.real_range[1] - RR.optimum : 0; }));
         chart.data.datasets[0].backgroundColor = rows.map(function (r, j) { return j === i ? C.ink : alpha(C.ink, 0.55); });
         chart.data.datasets[1].backgroundColor = rows.map(function (r, j) { return j === i ? C.grey : alpha(C.grey, 0.45); });
+        chart.data.datasets[2].backgroundColor = rows.map(function (r, j) { return j === i ? C.ink2 : alpha(C.ink2, 0.5); });
         chart.options.scales.y.ticks.color = function (c) { return c.index === i ? C.ink : C.ink2; };
         chart.options.scales.y.ticks.font = function (c) { return { weight: c.index === i ? "600" : "400" }; };
         var t = rows[i];
-        $("wm7-out").textContent = money(t.world_model);
-        $("opt7-out").textContent = money(t.optimiser);
-        $("tot7-out").textContent = money(t.world_model + t.optimiser);
-        $("range7-out").textContent = t.real_range ? kRange(t.real_range.map(function (v) { return v - RR.optimum; })) : "not given";
+        $("wm7-out").textContent = t.formula ? "no dream" : money(t.world_model) + (t.gap_se ? " ± " + money(t.gap_se) : "");
+        $("opt7-out").textContent = t.formula ? "no practice" : money(t.optimiser);
+        $("tot7-out").textContent = t.formula ? money(t.gap, Math.abs(t.gap) < 10 ? 2 : 0) : money(t.world_model + t.optimiser);
+        $("range7-out").textContent = t.real_range ? rangeTxt(t.real_range.map(function (v) { return v - RR.optimum; })) : "not given";
         chart.update();
+        $("ch7-notice").innerHTML = g.key === "try" ? "<strong>Notice:</strong> " + finding.formula : usual;
+        bindTips($("ch7-notice"));
       }
       draw.apply(null, picker.get());
-      var all = [].concat.apply([], groups.map(function (g) { return g.rows; }));
-      var o = all.map(function (t) { return t.optimiser; });
-      var best = all.reduce(function (a, r) { return r.world_model < a.world_model ? r : a; });
-      var bestName = groups.filter(function (g) { return g.rows.indexOf(best) >= 0; })[0];
-      var same = Math.max.apply(null, o) - Math.min.apply(null, o) < 1;
-      $("ch7-notice").innerHTML = "<strong>Notice:</strong> " + (same
-        ? "the practice's fault is the same " + money(o[0]) + " for every robot because it only depends on the real-market robot, so the robots differ only in the dream's fault, which is smallest for the " +
-          (bestName.key === "beta" ? "penalty robot at strength " + best.beta : bestName.name + " with the dial at " + best.dial)
-        : "the dream's fault changes from robot to robot far more than the practice's fault") + tail67 + ".";
     })();
 
     /* Chapter 7: honest unknowns */
     (function unknowns7() {
-      var wob = groups.filter(function (g) { return g.name === "wobble dial dream"; })[0];
-      var base = U === RR && wob && wob.rows.filter(function (r) { return r.dial === 1; })[0];
-      var loop = U.learning_loop || [], all = U.all_trades;
+      var loop = U.learning_loop || [], all = U.all_trades, base = all && all.base;
       var pts = [U.optimum];
       [base, all].concat(loop).forEach(function (r) { if (r) pts = pts.concat(r.real_range || [r.real]); });
       var lo = Math.min.apply(null, pts), hi = Math.max.apply(null, pts), pad = (hi - lo) * 0.08 || 500;
@@ -838,23 +886,32 @@
                  valTxt: money(r.real), subTxt: r.real_range ? kRange(r.real_range) : "" };
       }
       if (loop.length) {
-        $("loop7-txt").innerHTML = "<strong>The learning loop did not settle in " + loop.length + " rounds.</strong> In each round the trader's own real sales were added to the apprentice's data, the apprentice relearned and the trader practised in the dream again, but its real cost went up and down instead of steadily towards the perfect plan" + tailU + ".";
-        strips($("loop7"), (base ? [row("before the loop", "wobble dial 1", base)] : []).concat(loop.map(function (r) { return row("round " + r.round, "", r); })), lo, hi);
+        var rounds = loop.filter(function (r) { return r.round > 0; }).length;
+        $("loop7-txt").innerHTML = "<strong>The learning loop did not settle in " + rounds + " rounds.</strong> In each round the trader's own real sales were added to the apprentice's data, the apprentice relearned and the trader practised in the dream again, but its real cost went up and down instead of steadily towards the perfect plan" + tailU + ".";
+        strips($("loop7"), loop.map(function (r) { return r.round ? row("round " + r.round, "", r) : row("before the loop", "penalty 0.5", r); }), lo, hi);
       } else $("loop7-txt").textContent = "Learning loop: not in site/data/results.json yet.";
       if (all) {
         $("all7-txt").innerHTML = "<strong>The apprentice trained on all trades did worse.</strong> Also learning from the forced last-turn sales gave a trader that paid " + money(all.real) +
-          (base ? " in the real market, against " + money(base.real) + " for the usual apprentice," : " in the real market,") + " for reasons we have not tested yet" + tailU + ".";
+          (base ? " in the real market, against " + money(base.real) + " for the usual apprentice," : " in the real market,") +
+          (base && all.seeds && base.seeds ? " and it did worse in " + all.seeds.filter(function (v, k) { return v > base.seeds[k]; }).length + " of " + all.seeds.length + " practice runs," : "") +
+          " for reasons we have not tested yet" + tailU + ".";
         strips($("all7"), (base ? [row("usual apprentice", "only the sales it chose", base)] : []).concat([row("all trades", "including forced last-turn sales", all, true)]), lo, hi);
       } else $("all7-txt").textContent = "Apprentice trained on all trades: not in site/data/results.json yet.";
     })();
 
     /* Chapter 8: what this one proved */
     (function chapter8() {
-      var all = [].concat.apply([], groups.map(function (g) { return g.rows; }));
+      var all = [].concat.apply([], dreams.map(function (g) { return g.rows; }));
       var best = all.reduce(function (a, r) { return r.real < a.real ? r : a; }), worst = all.reduce(function (a, r) { return r.real > a.real ? r : a; });
       $("proved8").innerHTML = "A trader that practised only inside the dream paid " + money(best.real) + " in the real market, within " + pct((best.real - RR.optimum) / RR.optimum, 1) +
         " of the perfect plan's " + money(RR.optimum) + ", so a learned copy of the market was good enough to practise in. But the copy can only be trusted for trades like the ones the apprentice saw: with a dream that was too kind, the same method paid " +
         money(worst.real) + tail67 + ".";
+      $("second8").hidden = !finding;
+      if (finding) {
+        $("second8a").innerHTML = finding.data;
+        $("second8b").innerHTML = finding.formula;
+        bindTips($("second8"));
+      }
     })();
   }
 

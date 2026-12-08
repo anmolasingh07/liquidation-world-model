@@ -65,10 +65,20 @@
       gamma: { learned: 1.0e-6, range: [-1.4e-6, 3.5e-6] }
     },
     learning_loop: [
+      { round: 0, real: 36000, real_range: [35300, 36800] },
       { round: 1, real: 40200, real_range: [38900, 41600] },
       { round: 2, real: 35800, real_range: [35000, 36700] },
       { round: 3, real: 36300, real_range: [35400, 37300] }
     ],
-    all_trades: { real: 37700, real_range: [36600, 38900] }
+    all_trades: { real: 37700, real_range: [36600, 38900], base: { real: 35500, real_range: [34800, 36200] } },
+    // First try vs second try (more varied practice data) vs the textbook formula fed the learned numbers.
+    second_try: [
+      { try: "first try", dream: 35500, real: 34700, seeds: [34300, 34400, 34500, 34600, 35700], real_range: [34300, 35700],
+        gaps: [300, 400, 500, 600, 1700], world_model: 700, gap_se: 250, optimiser: 500, holdings: held(0.36).x, dream_seed0_only: true },
+      { try: "second try", dream: 33000, real: 34300, seeds: [34200, 34250, 34300, 34350, 34400], real_range: [34200, 34400],
+        gaps: [200, 250, 300, 350, 400], world_model: 300, gap_se: 40, optimiser: 500, holdings: held(0.31).x, holdings_range: held(0.31).range },
+      { try: "textbook formula", formula: true, dream: null, real: 33510, world_model: null, optimiser: null, gap: 10, holdings: held(0.29).x }
+    ],
+    second_try_info: { rows_first: 38000, rows_second: 500000 }
   };
 })(this);
