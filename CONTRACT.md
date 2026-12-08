@@ -4,7 +4,7 @@ Source of truth for all interfaces in this repo. Changing anything here must be
 called out in the PR title. Python 3.12. Seeds are explicit everywhere; there is
 no hidden global RNG state. Runs on CPU or torch `"mps"`; no CUDA assumptions.
 
-Status: **implemented** = `market.py`, `ac.py`. Everything else is **specified
+Status: **implemented** = `market.py`, `ac.py`, `world_model.py` (`WorldModel`, `Ensemble`, `DreamMarket`). Everything else is **specified
 only** and must follow this contract when it is built.
 
 ## Conventions
@@ -100,25 +100,44 @@ One row per market step (transition). Written/read with pandas + pyarrow.
 The obs after the step is the next row's obs within the same episode; for the
 final row it is `[0, 0, dS / S_{N-1}]`.
 
-## `WorldModel` (specified only)
+## `world_model.py` (implemented)
 
-Learns `p(dS, fill_price | obs, n_shares)` from buffer data.
+### `WorldModel(params: MarketParams | None = None, seed: int = 0, hidden=64, n_layers=2, epochs=10, batch_size=1024, lr=3e-3, device="cpu")`
+
+Learns `p(dS, fill_price | obs, n_shares)` from buffer data. MLP on
+`(t_left_frac, x_left_frac, last_return, n_shares / X)` outputting the mean and log variance of a
+diagonal Gaussian over `(dS, fill_price - S_{k-1})`, trained on Gaussian NLL. The fill head is
+relative to the pre-trade mid `S_{k-1}` because `obs` carries no price level; `fit` rebuilds
+`S_{k-1}` per episode as `params.S0 + sum of earlier dS`, so every episode in the buffer must contain
+steps `1..k` contiguously.
 
 - `fit(df: pandas.DataFrame) -> WorldModel`: train on rows matching the buffer schema; returns `self`.
-- `sample(obs: np.ndarray, n_shares: float, temperature: float) -> (dS: float, fill_price: float)`:
-  draw one transition. `temperature = 1.0` samples the learned distribution,
-  `0.0` returns its mode/mean, `> 1` widens it. Randomness comes from a seeded RNG owned by the model.
+- `sample(obs: np.ndarray, n_shares: float, temperature: float, S_prev: float | None = None) -> (dS: float, fill_price: float)`:
+  draw one transition. The variance is multiplied by `temperature`: `1.0` samples the learned distribution,
+  `0.0` returns its mean, `> 1` widens it. `S_prev` is the pre-trade mid used to place `fill_price`
+  (defaults to `params.S0`). Randomness comes from `self.rng = numpy.random.default_rng(seed)`.
+- `predict(obs, n_shares, S_prev=None) -> (mean, var)`: batched moments, each shape `(B, 2)`, columns `(dS, fill_price)`.
 - `save(path: str | os.PathLike) -> None`
-- `load(path: str | os.PathLike) -> WorldModel` (classmethod): round-trips `save` exactly.
+- `load(path: str | os.PathLike) -> WorldModel` (classmethod): round-trips `save` exactly (weights, normalization, RNG state).
 
-## `DreamMarket` (specified only)
+### `Ensemble(K: int = 5, params: MarketParams | None = None, seed: int = 0, **world_model_kwargs)`
 
-`DreamMarket(world_model: WorldModel, temperature: float, params: MarketParams | None = None, seed: int = 0)`.
+`K` independently seeded `WorldModel`s, each fit on a bootstrap resample of episodes. Same
+`fit` / `sample` / `predict` / `save` / `load` interface as `WorldModel` (usable wherever one is).
+`sample` picks one member uniformly per call (temperature `0.0` returns the average member mean).
+
+- `disagreement(obs, n_shares, S_prev=None) -> np.ndarray`: std across member means for `(dS, fill_price)`;
+  shape `(2,)` for a single obs, `(B, 2)` for a batch.
+- `predict_members(obs, n_shares, S_prev=None) -> (means, vars)`: each shape `(K, B, 2)`.
+
+### `DreamMarket(world_model: WorldModel | Ensemble, temperature: float, params: MarketParams | None = None, seed: int = 0)`
 
 Same interface and semantics as `TrueMarket` (`reset`, `step`, `obs`, clipping,
 forced final sale, `info` keys, `cost` on `done`), except `dS` and
-`fill_price` come from `world_model.sample(obs, n_shares, temperature)`. The
+`fill_price` come from `world_model.sample(obs, n_shares, temperature, S_prev=S)`. The
 dream market tracks its own `S`, `x`, `k` and computes `obs` exactly as `TrueMarket` does.
+`params` defaults to `world_model.params`. Construction reseeds `world_model.rng` with `seed`, so a
+factory building DreamMarkets with a fixed seed reproduces the same paths.
 
 ## `Controller` (specified only)
 
