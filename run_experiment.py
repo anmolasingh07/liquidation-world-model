@@ -364,7 +364,7 @@ def seed_study(R: dict, workers: int) -> dict:
             d.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as pool:
         fits = [pool.submit(fit_job, (w, s, str(study_dirs(s)[0] / f"{w}.pt")))
-                for s in STUDY_SEEDS[1:] for w in ("m_main", "m_all") if not (study_dirs(s)[0] / f"{w}.pt").exists()]
+                for s in STUDY_SEEDS[1:] for w in ("m_main", "m_all")]
         [f.result() for f in fits]
         chains = {s: pool.submit(loop_chain, (s, str(study_dirs(s)[0]), str(study_dirs(s)[1]),
                                               str(OUT / "seeds" / f"s{s}" / "buffer_iter.parquet"), G, n_eval, n_ep))
