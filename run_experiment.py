@@ -13,6 +13,7 @@ processes. CMA-ES runs are cached in results/controllers/<name>.json, so an inte
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -150,11 +151,11 @@ def max_trade_pct(holdings: np.ndarray) -> float:
 
 # ---- worker: train one controller with train.train and score it --------------------------------
 def run_job(spec: dict) -> dict:
-    """spec: name, market ("true" | "dream"), model (path), temperature, beta, generations."""
+    """spec: name, market ("true" | "dream"), model (path), temperature, beta, generations. Cache is reused only for an identical spec."""
     torch.set_num_threads(1)
     cache = Path(spec["cache_dir"]) / f"{spec['name']}.json"
-    if cache.exists():
-        return json.loads(cache.read_text())
+    if cache.exists() and (cached := json.loads(cache.read_text()))["spec"] == spec:
+        return cached
     t0 = time.time()
     if spec["market"] == "true":
         factory = lambda s: TrueMarket(P, seed=s)
@@ -240,6 +241,7 @@ def main() -> None:
 
     dream = lambda name, model, temp, beta=0.0: {
         "name": name, "market": "dream", "model": str(model), "temperature": temp, "beta": beta, "generations": G,
+        "model_sha256": hashlib.sha256(Path(model).read_bytes()).hexdigest(),
         "cache_dir": str(CTRLS), "n_eval": N_EVAL,
     }
     jobs = {"c_real": {"name": "c_real", "market": "true", "generations": G, "cache_dir": str(CTRLS), "n_eval": N_EVAL}}
