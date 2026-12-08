@@ -2,6 +2,8 @@ import numpy as np
 import pytest
 
 import ac
+from collect import RandomPolicy
+from collect import rollout as collect_rollout
 from evaluate import (
     StaticSchedule,
     benchmarks,
@@ -9,7 +11,9 @@ from evaluate import (
     decompose,
     episode_costs,
     evaluate,
+    plugin_ac,
     rollout,
+    summarise,
 )
 from market import MarketParams, TrueMarket
 
@@ -149,3 +153,55 @@ def test_decompose_perfect_world_model():
     g = decompose(real, real, ac.objective(P, ac.optimal_holdings(P)))
     assert g["world_model"] == 0.0
     assert g["optimiser"] == g["total"] > 0
+
+
+@pytest.fixture(scope="module")
+def big_buffer():
+    return collect_rollout(RandomPolicy(P, seed=1), TrueMarket(P, seed=2), 5000, "random")
+
+
+def test_plugin_ac_estimates_within_two_se(big_buffer):
+    r = plugin_ac(big_buffer, P)
+    assert r["n_rows"] == 5000 * P.N
+    for k in ("gamma", "sigma", "eta"):
+        err, se = abs(r["estimates"][k] - getattr(P, k)), r["se"][k]
+        assert se > 0
+        # TrueMarket fills carry no noise, so eta's SE is at float-rounding level; floor the bound there.
+        assert err <= max(2 * se, 1e-12 * getattr(P, k)), k
+    assert r["params"] == MarketParams(gamma=r["estimates"]["gamma"], sigma=r["estimates"]["sigma"], eta=r["estimates"]["eta"])
+    np.testing.assert_allclose(r["holdings"], ac.optimal_holdings(r["params"]))
+    np.testing.assert_allclose(r["holdings"], ac.optimal_holdings(P), atol=0.005 * P.X)
+
+
+def test_plugin_ac_is_order_invariant(big_buffer):
+    a = plugin_ac(big_buffer, P)
+    b = plugin_ac(big_buffer.sample(frac=1.0, random_state=0), P)
+    assert a["estimates"] == b["estimates"] and a["se"] == b["se"]
+
+
+def test_plugin_ac_validates_buffer(big_buffer):
+    with pytest.raises(ValueError):
+        plugin_ac(big_buffer.drop(columns="dS"), P)
+    with pytest.raises(ValueError):
+        plugin_ac(big_buffer[big_buffer["step"] != 3], P)
+    # Shift fills so eta_hat ~ 1e-6 < gamma_hat * tau / 2: the plug-in eta_tilde is not positive.
+    low_eta = big_buffer.assign(fill_price=big_buffer["fill_price"] + big_buffer["n_shares"] * (P.eta - 1e-6) / P.tau)
+    with pytest.raises(ValueError, match="eta_tilde"):
+        plugin_ac(low_eta, P)
+
+
+def test_benchmarks_scores_plugin_ac_on_crn_paths(big_buffer):
+    n = 2000
+    b = benchmarks(P, seed=0, n_paths=n, buffer=big_buffer)
+    assert set(b) == {"twap", "ac", "plugin_ac"}
+    plug = plugin_ac(big_buffer, P)
+    assert b["plugin_ac"]["estimates"] == plug["estimates"] and b["plugin_ac"]["se"] == plug["se"]
+    assert b["plugin_ac"]["analytic"] == pytest.approx(ac.objective(P, plug["holdings"]))
+    assert b["plugin_ac"]["analytic"] >= b["ac"]["analytic"]
+    same = episode_costs(StaticSchedule(P, plug["holdings"]), factory(0), n)
+    for k in ("mean", "var", "objective"):
+        assert b["plugin_ac"][k] == pytest.approx(summarise(same, P.lam)[k])
+    ac_costs = episode_costs(StaticSchedule(P, ac.optimal_holdings(P)), factory(0), n)
+    # CRN: plug-in and AC see the same shocks, so their per-path gap is far smaller than either cost's spread.
+    assert np.std(same - ac_costs) < 0.05 * np.std(ac_costs)
+    assert b["ac"]["mean"] == pytest.approx(ac_costs.mean())
