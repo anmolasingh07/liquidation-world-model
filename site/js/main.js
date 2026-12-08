@@ -504,7 +504,7 @@
     if (!groups.length) { RR = window.LWM_PLACEHOLDER; groups = robotGroups(RR); }
     var ph67 = !!RR.placeholder, mark67 = ph67 ? "PLACEHOLDER" : null, tail67 = ph67 ? " (placeholder numbers)" : "";
     // Honest unknowns use the loaded results whenever they have loop or all-trades numbers, even if the robot groups fell back.
-    var U = R.learning_loop || R.all_trades ? R : RR, tailU = U.placeholder ? " (placeholder numbers)" : "";
+    var U = (R.learning_loop && R.learning_loop.length) || R.all_trades ? R : RR, tailU = U.placeholder ? " (placeholder numbers)" : "";
     ["fig4", "fig5", "card5", "fig6", "fig7", "unknowns7"].forEach(function (id) {
       var fig = $(id), tag = fig.querySelector(".placeholder-tag"), p = id === "unknowns7" ? !!U.placeholder : /6|7/.test(id) ? ph67 : ph;
       fig.classList.toggle("is-placeholder", p);
