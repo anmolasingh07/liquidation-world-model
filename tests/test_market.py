@@ -112,3 +112,11 @@ def test_midday_reset():
 def test_reset_validation(kwargs):
     with pytest.raises(ValueError):
         TrueMarket().reset(**kwargs)
+
+
+def test_reset_last_return():
+    p = MarketParams()
+    m = TrueMarket(p, seed=0)
+    np.testing.assert_array_equal(m.reset(0.5, 7, last_return=0.003), [7 / p.N, 0.5, 0.003])
+    _, _, _, info = m.step(1000.0)
+    np.testing.assert_array_equal(m.reset(), [1.0, 1.0, 0.0])

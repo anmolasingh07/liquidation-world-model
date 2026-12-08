@@ -43,15 +43,21 @@ def test_rows_and_episode_structure(buffer):
     assert len(df) == 1000
     assert (df["source"] == "random").all()
     lengths = df.groupby("episode_id").size()
-    assert lengths.min() >= 1 and lengths.max() <= p.N and lengths.nunique() > 10
+    assert set(lengths) == {1, 2}
     for _, ep in df.groupby("episode_id"):
         L = len(ep)
-        assert ep["step"].tolist() == list(range(p.N - L + 1, p.N + 1))
-        assert ep["done"].tolist() == [False] * (L - 1) + [True]
+        steps_left = round(ep["t_left_frac"].iloc[0] * p.N)
+        first = p.N - steps_left + 1
+        assert L == min(steps_left, 2)
+        assert ep["step"].tolist() == list(range(first, first + L))
+        assert ep["done"].tolist() == [k == p.N for k in range(first, first + L)]
         x0 = ep["x_left_frac"].iloc[0]
-        assert 0.05 <= x0 <= 1.0 and ep["last_return"].iloc[0] == 0.0
-        assert ep["n_shares"].sum() == pytest.approx(x0 * p.X)
-        np.testing.assert_allclose(ep["t_left_frac"], (L - np.arange(L)) / p.N)
+        assert 0.0 < x0 <= 1.0
+        if steps_left == p.N:
+            assert ep["last_return"].iloc[0] == 0.0
+        if ep["done"].iloc[-1]:
+            assert ep["n_shares"].sum() == pytest.approx(x0 * p.X)
+        np.testing.assert_allclose(ep["t_left_frac"], (steps_left - np.arange(L)) / p.N)
         # obs before step k+1 is consistent with step k's transition
         x_next = ep["x_left_frac"].to_numpy()[:-1] - ep["n_shares"].to_numpy()[:-1] / p.X
         np.testing.assert_allclose(ep["x_left_frac"].to_numpy()[1:], x_next, atol=1e-12)
@@ -62,14 +68,26 @@ def test_rows_and_episode_structure(buffer):
 
 def test_random_starts():
     p = MarketParams()
-    starts = random_starts(5003, p, seed=0)
-    assert sum(s for _, s in starts) == 5003
-    xs = np.array([x for x, _ in starts])
-    steps = np.array([s for _, s in starts])
-    assert xs.min() >= 0.05 and xs.max() <= 1.0
+    starts = random_starts(5003, p, seed=0, max_steps=2)
+    assert sum(min(s, 2) for _, s, _ in starts) == 5003
+    xs, steps, rets = (np.array(v) for v in zip(*starts))
+    assert xs.min() > 0.0 and xs.max() <= 1.0
     assert steps.min() >= 1 and steps.max() <= p.N
     assert set(steps[:-1]) == set(range(1, p.N + 1))
-    assert random_starts(5003, p, seed=0) == starts
+    assert (rets[steps == p.N] == 0.0).all()
+    mid = rets[steps < p.N]
+    assert abs(mid.mean()) < 4 * p.sigma / p.S0 / np.sqrt(len(mid))
+    assert np.std(mid) == pytest.approx(p.sigma * np.sqrt(p.tau) / p.S0, rel=0.05)
+    assert random_starts(5003, p, seed=0, max_steps=2) == starts
+    assert sum(s for _, s, _ in random_starts(777, p, seed=1)) == 777
+
+
+def test_midday_first_row_return(buffer):
+    p = MarketParams()
+    df = pd.read_parquet(buffer)
+    first = df.groupby("episode_id").head(1)
+    mid = first[first["t_left_frac"] < 1.0]
+    assert (mid["last_return"] != 0.0).all()
 
 
 def test_random_policy_caps(buffer):

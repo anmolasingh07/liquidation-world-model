@@ -45,8 +45,9 @@ fill_k = S_{k-1} - eta * v_k
 S_k    = S_{k-1} + sigma * sqrt(tau) * xi_k - tau * gamma * v_k
 ```
 
-- `reset(x_frac: float = 1.0, steps_left: int | None = None) -> obs`: starts a new episode with
-  `k = N - steps_left`, `S = S0`, `x = x_frac * X`, `last_return = 0` (`steps_left = None` means `N`).
+- `reset(x_frac: float = 1.0, steps_left: int | None = None, last_return: float = 0.0) -> obs`: starts a new
+  episode with `k = N - steps_left`, `S = S0`, `x = x_frac * X` and the given `last_return` (`steps_left = None`
+  means `N`).
   The defaults give the full-day episode (`k = 0`, `x = X`) exactly. Raises `ValueError` unless
   `0 <= x_frac <= 1` and `steps_left` is an integer in `[1, N]`. `reset` draws no randomness. The RNG is
   **not** reseeded, so consecutive episodes are independent and the whole
@@ -116,21 +117,27 @@ One row per market step (transition). Written/read with pandas + pyarrow.
 | `done`        | bool    | `done` returned by `step` |
 | `source`      | string  | who generated the row, e.g. `"true"`, `"dream"`, `"twap"`, `"ac"`, `"random"`, `"controller"` |
 
-The obs after the step is the next row's obs within the same episode; for the
-final row it is `[0, 0, dS / S_{N-1}]`.
+The obs after the step is the next row's obs within the same episode; for a `done` row it is
+`[0, 0, dS / S_{N-1}]`. An episode may stop without a `done` row (e.g. `collect.main` records at most
+`max_steps` steps); its last row's next obs is `[t_left_frac - 1/N, x_left_frac - n_shares / X, dS / S_{k-1}]`.
 
 ### `collect.py`
 
 - `RandomPolicy(params=None, seed=0, max_frac=0.10)`: `act(obs)` sells `min(U(0, 2 * x_left / steps_left), max_frac * X)`.
-- `rollout(policy, market, n, source, start_id=0, starts=None) -> DataFrame`: `n` episodes in the buffer schema;
-  `starts`, if given, is a length-`n` sequence of `(x_frac, steps_left)` passed to `market.reset`.
+- `rollout(policy, market, n, source, start_id=0, starts=None, max_steps=None) -> DataFrame`: `n` episodes in the
+  buffer schema; `starts`, if given, is a length-`n` sequence of `market.reset` argument tuples. `max_steps`, if
+  given, stops recording each episode after that many steps.
 - `append_episodes(policy, n, source, path="data/buffer.parquet", params=None, seed=None) -> DataFrame`: appends
   `n` full-day `TrueMarket` episodes; ids continue from the buffer's max; `seed=None` uses the first new id.
-- `random_starts(n_rows, params, seed, x_low=0.05) -> list[(x_frac, steps_left)]`: `x_frac ~ U(x_low, 1)`,
-  `steps_left ~ U{1..N}`, with episode lengths summing to exactly `n_rows` (the last one is shortened to fit).
-- `main(n_rows=500_000, path="data/buffer.parquet", seed=0)` (`python collect.py`): writes `data/buffer.parquet`
-  with exactly `n_rows` `source="random"` rows of `RandomPolicy` on `TrueMarket`, each episode started from
-  `random_starts`. Policy, market and start seeds come from `SeedSequence(seed).generate_state(3)`.
+- `random_starts(n_rows, params, seed, max_steps=None) -> list[(x_frac, steps_left, last_return)]`:
+  `x_frac ~ U(0, 1]`, `steps_left ~ U{1..N}`; mid-day starts (`steps_left < N`) get
+  `last_return = sigma * sqrt(tau) * z / S0`, `z ~ N(0, 1)` (the true one-step return from `S0` without impact),
+  full-day starts get 0. Recorded lengths `min(steps_left, max_steps)` sum to exactly `n_rows` (the last episode is
+  shortened to fit).
+- `main(n_rows=500_000, path="data/buffer.parquet", seed=0, max_steps=2)` (`python collect.py`): writes
+  `data/buffer.parquet` with exactly `n_rows` `source="random"` rows of `RandomPolicy` on `TrueMarket`, each episode
+  started from `random_starts` and recorded for at most `max_steps` steps. The forced final sale only appears
+  when an episode reaches step `N` within them. Policy, market and start seeds come from `SeedSequence(seed).generate_state(3)`.
 
 ## `world_model.py` (implemented)
 

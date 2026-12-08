@@ -39,8 +39,9 @@ class TrueMarket:
         self.rng = np.random.default_rng(seed)
         self.reset()
 
-    def reset(self, x_frac: float = 1.0, steps_left: int | None = None) -> np.ndarray:
-        """Start an episode holding `x_frac * X` shares with `steps_left` (default N) steps to go, at `S = S0`."""
+    def reset(self, x_frac: float = 1.0, steps_left: int | None = None, last_return: float = 0.0) -> np.ndarray:
+        """Start an episode holding `x_frac * X` shares with `steps_left` (default N) steps to go, at `S = S0`,
+        with `last_return` as the obs' previous return."""
         p = self.params
         steps_left = p.N if steps_left is None else steps_left
         if not 0.0 <= x_frac <= 1.0:
@@ -51,7 +52,7 @@ class TrueMarket:
         self.S = p.S0
         self.x = x_frac * p.X
         self.x_start = self.x
-        self.last_return = 0.0
+        self.last_return = float(last_return)
         self.proceeds = 0.0
         return self._obs()
 
