@@ -35,6 +35,7 @@ class TrueMarket:
 
     def __init__(self, params: MarketParams | None = None, seed: int = 0):
         self.params = params if params is not None else MarketParams()
+        self.seed = seed
         self.rng = np.random.default_rng(seed)
         self.reset()
 
@@ -66,6 +67,62 @@ class TrueMarket:
         self.x -= n
         self.last_return = dS / S_prev
         self.proceeds += n * fill_price
+        info = {"n_shares": n, "dS": dS, "S": self.S, "step": self.k}
+        if done:
+            info["cost"] = p.X * p.S0 - self.proceeds
+        return self._obs(), fill_price, done, info
+
+    def batch(self, n_copies: int, n_rollouts: int) -> BatchTrueMarket:
+        """`n_copies` fresh copies of this market (as constructed), each running `n_rollouts` episodes, stepped together."""
+        return BatchTrueMarket(self.params, self.seed, n_rollouts, n_copies)
+
+
+class BatchTrueMarket:
+    """Vectorised TrueMarket: `n_copies` fresh `TrueMarket(params, seed)`s, each running `n_rollouts` consecutive
+    episodes, advanced together. Row `b` is episode `b % n_rollouts` of copy `b // n_rollouts` and sees exactly the
+    shocks of that episode of the unbatched market (common random numbers across copies).
+
+    `reset()` returns obs of shape `(B, 3)`; `step(n_shares (B,))` returns `(obs (B, 3), fill (B,), done, info)` with
+    `info` arrays of shape `(B,)` (and `cost` when done).
+    """
+
+    def __init__(self, params: MarketParams | None = None, seed: int = 0, n_rollouts: int = 1, n_copies: int = 1):
+        self.params = params if params is not None else MarketParams()
+        self.seed = seed
+        self.n_rollouts, self.n_copies = n_rollouts, n_copies
+        self.B = n_rollouts * n_copies
+        # One TrueMarket draws N shocks per episode in order, so episode e uses draws e*N .. e*N + N - 1.
+        self.xi = np.tile(np.random.default_rng(seed).standard_normal((n_rollouts, self.params.N)), (n_copies, 1))
+        self.reset()
+
+    def reset(self) -> np.ndarray:
+        p = self.params
+        self.k = 0
+        self.S = np.full(self.B, p.S0)
+        self.x = np.full(self.B, p.X)
+        self.last_return = np.zeros(self.B)
+        self.proceeds = np.zeros(self.B)
+        return self._obs()
+
+    def _obs(self) -> np.ndarray:
+        p = self.params
+        return np.column_stack([np.full(self.B, (p.N - self.k) / p.N), self.x / p.X, self.last_return])
+
+    def step(self, n_shares: np.ndarray) -> tuple[np.ndarray, np.ndarray, bool, dict]:
+        p = self.params
+        if self.k >= p.N:
+            raise RuntimeError("episode is done; call reset()")
+        self.k += 1
+        done = self.k == p.N
+        n = self.x.copy() if done else np.clip(np.asarray(n_shares, dtype=np.float64), 0.0, self.x)
+        v = n / p.tau
+        S_prev = self.S
+        fill_price = S_prev - p.eta * v
+        dS = p.sigma * np.sqrt(p.tau) * self.xi[:, self.k - 1] - p.tau * p.gamma * v
+        self.S = S_prev + dS
+        self.x = self.x - n
+        self.last_return = dS / S_prev
+        self.proceeds = self.proceeds + n * fill_price
         info = {"n_shares": n, "dS": dS, "S": self.S, "step": self.k}
         if done:
             info["cost"] = p.X * p.S0 - self.proceeds

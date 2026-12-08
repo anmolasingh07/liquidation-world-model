@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
 import numpy as np
+import torch
 
 import ac
 from market import MarketParams, TrueMarket
@@ -29,6 +30,7 @@ class StaticSchedule:
         return max(obs[1] * p.X - target, 0.0)
 
 
+@torch.inference_mode()
 def rollout(policy: Policy, market) -> tuple[np.ndarray, float]:
     """Run one episode; returns realised holdings x_0..x_N and the episode cost."""
     obs = market.reset()
@@ -50,6 +52,24 @@ def episode_costs(policy: Policy, market_factory: Callable[[], Any], n_paths: in
         raise ValueError("n_paths must be >= 1")
     market = market_factory()
     return np.array([rollout(policy, market)[1] for _ in range(n_paths)])
+
+
+@torch.inference_mode()
+def batch_rollout(policy, market) -> tuple[np.ndarray, np.ndarray]:
+    """One batched episode on a batch market (`BatchTrueMarket` / `BatchDreamMarket`) with a batched policy
+    (`act(obs (B, 3)) -> (B,)`, e.g. `ControllerBatch`). Returns holdings `(B, N + 1)` and costs `(B,)`."""
+    obs = market.reset()
+    x = [np.full(len(obs), float(market.params.X))]
+    done = False
+    while not done:
+        obs, _, done, info = market.step(policy.act(obs))
+        x.append(x[-1] - info["n_shares"])
+    return np.stack(x, axis=1), np.asarray(info["cost"], dtype=np.float64)
+
+
+def batch_evaluate(policy, market) -> dict:
+    """`evaluate` on a batch market: summary of the costs of all of its rows."""
+    return summarise(batch_rollout(policy, market)[1], market.params.lam)
 
 
 def summarise(costs: np.ndarray, lam: float) -> dict:

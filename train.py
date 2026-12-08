@@ -9,8 +9,8 @@ import cma
 import numpy as np
 
 from ac import objective, optimal_holdings
-from controller import Controller
-from evaluate import benchmark_policies, compare, evaluate, rollout
+from controller import Controller, ControllerBatch
+from evaluate import batch_rollout, benchmark_policies, compare, evaluate, rollout, summarise
 from market import MarketParams, TrueMarket
 
 
@@ -25,6 +25,7 @@ def train(
     init_bias: float = -3.0,
     seed: int = 0,
     verbose: bool = False,
+    batched: bool = True,
 ) -> tuple[Controller, list[float]]:
     """Minimise mean(IS) + lam * var(IS) (i.e. maximise its negative) over Controller parameters.
 
@@ -33,6 +34,8 @@ def train(
     16-rollout fitness is very noisy, so sigma is shrunk by `sigma_decay` each generation on top of
     CMA-ES's own adaptation, and the returned controller uses the average of the CMA-ES means over
     the second half of the run. `init_bias` starts the sigmoid output near TWAP (sigmoid(-3) ~ 1/N).
+    If `batched` and the market has `batch(n_copies, n_rollouts)`, each generation is one batched rollout of
+    popsize x n_rollouts episodes (same seeds and draws as the unbatched path, up to float32 summation order).
     Returns that controller and the per-generation best fitness history.
     """
     params = params if params is not None else MarketParams()
@@ -50,10 +53,15 @@ def train(
     for _ in range(generations):
         gen_seed = int(rng.integers(2**31 - 1))
         thetas = es.ask()
-        fitness = [
-            evaluate(Controller.from_params(th, X=params.X), lambda: market_factory(gen_seed), n_rollouts)["objective"]
-            for th in thetas
-        ]
+        market = market_factory(gen_seed)
+        if batched and hasattr(market, "batch"):
+            costs = batch_rollout(ControllerBatch(np.array(thetas), n_rollouts, X=params.X), market.batch(len(thetas), n_rollouts))[1]
+            fitness = [summarise(c, market.params.lam)["objective"] for c in costs.reshape(len(thetas), n_rollouts)]
+        else:
+            fitness = [
+                evaluate(Controller.from_params(th, X=params.X), lambda: market_factory(gen_seed), n_rollouts)["objective"]
+                for th in thetas
+            ]
         es.tell(thetas, fitness)
         es.sigma *= sigma_decay
         means.append(es.mean.copy())

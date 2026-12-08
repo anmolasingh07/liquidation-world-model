@@ -62,6 +62,20 @@ S_k    = S_{k-1} + sigma * sqrt(tau) * xi_k - tau * gamma * v_k
 
 Any object with this `reset` / `step` / `obs` interface is a **Market**.
 
+### Batched markets
+
+`TrueMarket` stores `seed`. `TrueMarket.batch(n_copies: int, n_rollouts: int) -> BatchTrueMarket` and
+`DreamMarket.batch(...) -> BatchDreamMarket` emulate `n_copies` fresh copies of the market *as constructed*,
+each running `n_rollouts` consecutive episodes, advanced together (`B = n_copies * n_rollouts`). Row `b` is
+episode `b % n_rollouts` of copy `b // n_rollouts` and gets exactly the random draws of that episode of the
+unbatched market, so copies share common random numbers.
+
+`BatchTrueMarket(params=None, seed=0, n_rollouts=1, n_copies=1)` (and `BatchDreamMarket`, below): `reset() -> obs`
+of shape `(B, 3)`; `step(n_shares: np.ndarray (B,)) -> (obs (B, 3), fill_price (B,), done: bool, info)` with the
+`TrueMarket` semantics per row and `info` values as arrays of shape `(B,)` (`cost` when done). `BatchTrueMarket`
+costs equal `TrueMarket` costs exactly; `BatchDreamMarket` costs match `DreamMarket` to float32 summation order
+(tested at `rtol=1e-5`).
+
 ## `ac.py` (implemented)
 
 All functions take a `MarketParams`. Holdings arrays are `np.ndarray` of shape `(N + 1,)`.
@@ -131,7 +145,7 @@ steps `1..k` contiguously.
   shape `(2,)` for a single obs, `(B, 2)` for a batch.
 - `predict_members(obs, n_shares, S_prev) -> (means, vars)`: each shape `(K, B, 2)`.
 
-### `DreamMarket(world_model: WorldModel | Ensemble, temperature: float, params: MarketParams | None = None, seed: int = 0)`
+### `DreamMarket(world_model: WorldModel | Ensemble, temperature: float, params: MarketParams | None = None, seed: int = 0, mode: str = "variance")`
 
 Same interface and semantics as `TrueMarket` (`reset`, `step`, `obs`, clipping,
 forced final sale, `info` keys, `cost` on `done`), except `dS` and
@@ -139,6 +153,26 @@ forced final sale, `info` keys, `cost` on `done`), except `dS` and
 dream market tracks its own `S`, `x`, `k` and computes `obs` exactly as `TrueMarket` does.
 `params` defaults to `world_model.params`. Construction reseeds `world_model.rng` with `seed`, so a
 factory building DreamMarkets with a fixed seed reproduces the same paths.
+
+`mode="variance"` (default, the behaviour above): each step calls `world_model.sample(..., temperature)`.
+`mode="epistemic"` (Ensemble only, else `ValueError`): at each episode's first step draw one member `i` from
+`world_model.rng`; every step returns `mean + temperature * (mean_i - mean) + sqrt(var_i) * z`, `z ~ N(0, I_2)` from
+`world_model.rng` (`mean` = average member mean), via `Ensemble.sample_epistemic(obs, n_shares, temperature, S_prev,
+member)`. Temperature scales only the member's deviation from the ensemble mean, never the learned noise.
+
+### Batched world-model path
+
+- `WorldModel.batch_noise(n_draws, temperature) -> np.ndarray (n_draws, 2)` / `Ensemble.batch_noise(...) -> (idx, z) | None`:
+  the draws `n_draws` consecutive `sample` calls would take from `self.rng` (Ensemble at temperature 0 draws nothing).
+- `sample_batch(obs (B, 3), n_shares (B,), temperature, S_prev (B,), noise) -> (dS (B,), fill_price (B,))`: batched
+  `sample` using pre-drawn noise rows. `Ensemble.sample_batch` uses one stacked forward pass of all `K` members.
+- `Ensemble.predict_members_stacked(obs, n_shares, S_prev) -> (means, vars)`, each `(K, B, 2)`: `predict_members` in
+  one stacked forward pass under `torch.inference_mode()`. `Ensemble.disagreement_batch(obs, n_shares) -> (B, 2)`.
+- `Ensemble.epistemic_noise(n_episodes, N) -> (member (n_episodes,), z (n_episodes, N, 2))` and
+  `Ensemble.sample_batch_epistemic(obs, n_shares, temperature, S_prev, member (B,), z (B, 2))`: batched epistemic mode.
+- `BatchDreamMarket(world_model, temperature, params=None, seed=0, n_rollouts=1, n_copies=1, mode="variance")`: see *Batched markets*.
+  Construction reseeds `world_model.rng` with `seed` and consumes the draws of `n_rollouts` episodes, leaving it in
+  the state the unbatched episodes would.
 
 ## `controller.py` (implemented)
 
@@ -150,6 +184,11 @@ factory building DreamMarkets with a fixed seed reproduces the same paths.
   `x_left_frac` into shares. Raises `ValueError` if `theta` has the wrong shape.
 - `act(obs: np.ndarray) -> float`: shares to sell this step (market clips to `[0, x_left]`).
 - v1 uses only `obs[0]` (`t_left_frac`) and `obs[1]` (`x_left_frac`); `last_return` is ignored.
+
+### `ControllerBatch(thetas: np.ndarray (C, n_params), n_rollouts: int = 1, X: float = MarketParams.X)`
+
+`C` controllers on one batch: `act(obs (C * n_rollouts, 3)) -> (C * n_rollouts,)`, row `b` acting as
+`Controller.from_params(thetas[b // n_rollouts]).act(obs[b])`.
 
 ## `evaluate.py` (implemented)
 
@@ -192,3 +231,6 @@ comparisons between policies use common random numbers.
   Each argument is a float or an `evaluate` dict (its `"objective"` is used).
   `total = c_dream - optimum`, `world_model = c_dream - c_real`, `optimiser = c_real - optimum`,
   so `total = world_model + optimiser`.
+- `batch_rollout(policy, batch_market) -> (holdings (B, N + 1), costs (B,))`: one batched episode with a batched
+  policy (e.g. `ControllerBatch`). `batch_evaluate(policy, batch_market) -> dict`: `summarise` of those costs.
+- `rollout`, `batch_rollout` (and `collect.rollout`) run under `torch.inference_mode()`.
