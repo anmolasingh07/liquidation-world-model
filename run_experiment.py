@@ -827,7 +827,7 @@ def t_tail_2sided(t: float, df: int) -> float:
     from math import exp, lgamma, pi, sqrt
     x = np.linspace(0.0, t, 200_001)
     pdf = exp(lgamma((df + 1) / 2) - lgamma(df / 2)) / sqrt(df * pi) * (1 + x ** 2 / df) ** (-(df + 1) / 2)
-    return float(1 - 2 * np.trapezoid(pdf, x))
+    return float(1 - ((pdf[1:] + pdf[:-1]) * np.diff(x)).sum())
 
 
 def sign_test_p(k: int, n: int) -> float:
