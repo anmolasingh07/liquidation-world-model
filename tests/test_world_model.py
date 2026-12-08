@@ -52,7 +52,7 @@ def test_learned_impact_slopes_recover_gamma_and_eta(model, params, buffer):
     obs = rows[["t_left_frac", "x_left_frac", "last_return"]].to_numpy()
     n_lo = np.maximum(rows["n_shares"].to_numpy() - 2000.0, 0.0)
     n_hi = rows["n_shares"].to_numpy() + 2000.0
-    mean_lo, mean_hi = model.predict(obs, n_lo)[0], model.predict(obs, n_hi)[0]
+    mean_lo, mean_hi = model.predict(obs, n_lo, params.S0)[0], model.predict(obs, n_hi, params.S0)[0]
     dv = (n_hi - n_lo) / params.tau
     gamma = -np.mean((mean_hi[:, 0] - mean_lo[:, 0]) / dv) / params.tau  # E[dS] = -tau * gamma * v
     eta = -np.mean((mean_hi[:, 1] - mean_lo[:, 1]) / dv)  # E[fill] = S_prev - eta * v
@@ -61,44 +61,56 @@ def test_learned_impact_slopes_recover_gamma_and_eta(model, params, buffer):
 
 
 def test_learned_noise_matches_sigma(model, params):
-    _, var = model.predict(np.array([0.5, 0.5, 0.0]), 5000.0)
+    _, var = model.predict(np.array([0.5, 0.5, 0.0]), 5000.0, params.S0)
     assert np.sqrt(var[0, 0]) == pytest.approx(params.sigma * np.sqrt(params.tau), rel=0.05)
 
 
-def test_sample_temperature_scales_variance(model):
-    obs, n = np.array([0.5, 0.5, 0.0]), 5000.0
-    mean, var = model.predict(obs, n)
-    assert model.sample(obs, n, 0.0) == pytest.approx(tuple(mean[0]))
+def test_sample_temperature_scales_variance(model, params):
+    obs, n, S = np.array([0.5, 0.5, 0.0]), 5000.0, params.S0
+    mean, var = model.predict(obs, n, S)
+    assert model.sample(obs, n, 0.0, S) == pytest.approx(tuple(mean[0]))
     for temp in (1.0, 4.0):
-        draws = np.array([model.sample(obs, n, temp) for _ in range(4000)])
+        draws = np.array([model.sample(obs, n, temp, S) for _ in range(4000)])
         assert draws[:, 0].std() == pytest.approx(np.sqrt(temp * var[0, 0]), rel=0.1)
     with pytest.raises(ValueError):
-        model.sample(obs, n, -1.0)
+        model.sample(obs, n, -1.0, S)
 
 
 def test_sample_uses_pre_trade_mid(model):
     obs, n = np.array([0.5, 0.5, 0.0]), 5000.0
-    _, fill_a = model.sample(obs, n, 0.0)
+    _, fill_a = model.sample(obs, n, 0.0, S_prev=100.0)
     _, fill_b = model.sample(obs, n, 0.0, S_prev=110.0)
     assert fill_b - fill_a == pytest.approx(10.0)
 
 
-def test_save_load_round_trip(model, tmp_path):
+def test_S_prev_is_required(model, params, small_buffer):
+    obs, n = np.array([0.5, 0.5, 0.0]), 5000.0
+    ens = Ensemble(K=2, params=params, seed=0, epochs=1).fit(small_buffer)
+    for wm in (model, ens):
+        with pytest.raises(TypeError):
+            wm.sample(obs, n, 1.0)
+        with pytest.raises(ValueError, match="S_prev"):
+            wm.sample(obs, n, 1.0, None)
+        with pytest.raises(ValueError, match="S_prev"):
+            wm.predict(obs, n, None)
+
+
+def test_save_load_round_trip(model, params, tmp_path):
     path = tmp_path / "wm.pt"
     model.save(path)
     loaded = WorldModel.load(path)
     obs = np.array([[0.8, 0.7, 0.001], [0.3, 0.2, -0.002]])
-    for a, b in zip(model.predict(obs, [1000.0, 9000.0]), loaded.predict(obs, [1000.0, 9000.0])):
+    for a, b in zip(model.predict(obs, [1000.0, 9000.0], params.S0), loaded.predict(obs, [1000.0, 9000.0], params.S0)):
         np.testing.assert_array_equal(a, b)
     for _ in range(5):
-        assert model.sample(obs[0], 3000.0, 1.0) == loaded.sample(obs[0], 3000.0, 1.0)
+        assert model.sample(obs[0], 3000.0, 1.0, 101.0) == loaded.sample(obs[0], 3000.0, 1.0, 101.0)
 
 
 def test_fit_is_seeded(params, small_buffer):
     a = WorldModel(params, seed=3, epochs=2).fit(small_buffer)
     b = WorldModel(params, seed=3, epochs=2).fit(small_buffer.sample(frac=1.0, random_state=0))
     obs = np.array([0.5, 0.5, 0.0])
-    np.testing.assert_array_equal(a.predict(obs, 4000.0)[0], b.predict(obs, 4000.0)[0])
+    np.testing.assert_array_equal(a.predict(obs, 4000.0, params.S0)[0], b.predict(obs, 4000.0, params.S0)[0])
 
 
 def test_fit_validates_buffer(params, small_buffer):
@@ -111,7 +123,7 @@ def test_fit_validates_buffer(params, small_buffer):
 def test_ensemble(params, small_buffer, tmp_path):
     ens = Ensemble(K=3, params=params, seed=0, epochs=5).fit(small_buffer)
     obs, n = np.array([0.5, 0.5, 0.0]), 5000.0
-    member_means = ens.predict_members(obs, n)[0][:, 0]
+    member_means = ens.predict_members(obs, n, params.S0)[0][:, 0]
     assert not np.allclose(member_means[0], member_means[1])
 
     d = ens.disagreement(obs, n)
@@ -121,12 +133,12 @@ def test_ensemble(params, small_buffer, tmp_path):
     out_of_range = ens.disagreement(np.array([0.5, 0.5, 0.2]), 5 * params.X)
     assert np.all(out_of_range > d)
 
-    assert ens.sample(obs, n, 0.0) == pytest.approx(tuple(member_means.mean(0)))
+    assert ens.sample(obs, n, 0.0, params.S0) == pytest.approx(tuple(member_means.mean(0)))
     path = tmp_path / "ens.pt"
     ens.save(path)
     loaded = Ensemble.load(path)
     for _ in range(5):
-        assert ens.sample(obs, n, 1.0) == loaded.sample(obs, n, 1.0)
+        assert ens.sample(obs, n, 1.0, params.S0) == loaded.sample(obs, n, 1.0, params.S0)
     np.testing.assert_array_equal(ens.disagreement(obs, n), loaded.disagreement(obs, n))
 
 

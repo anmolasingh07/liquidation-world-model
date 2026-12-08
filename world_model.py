@@ -17,6 +17,12 @@ _REQUIRED_COLS = ["episode_id", "step", *OBS_COLS, "n_shares", "dS", "fill_price
 _MIN_LOGVAR, _MAX_LOGVAR = -12.0, 4.0  # bounds in standardized target units
 
 
+def _require_S_prev(S_prev) -> np.ndarray:
+    if S_prev is None:
+        raise ValueError("S_prev (the pre-trade mid S_{k-1}) is required")
+    return np.asarray(S_prev, dtype=np.float64).reshape(-1)
+
+
 def _pre_trade_mid(df: pd.DataFrame, S0: float) -> np.ndarray:
     """S_{k-1} for every row, rebuilt per episode as S0 + sum of earlier dS. `df` must be sorted by (episode_id, step)."""
     pos = df.groupby("episode_id").cumcount().to_numpy() + 1
@@ -116,23 +122,24 @@ class WorldModel:
         return self
 
     # ---- inference ------------------------------------------------------------------------------
-    def predict(self, obs: np.ndarray, n_shares, S_prev=None) -> tuple[np.ndarray, np.ndarray]:
+    def predict(self, obs: np.ndarray, n_shares, S_prev) -> tuple[np.ndarray, np.ndarray]:
         """Batched Gaussian moments. Returns `(mean, var)`, each of shape `(B, 2)` with columns `(dS, fill_price)`.
 
-        `obs` has shape `(3,)` or `(B, 3)`; `S_prev` is the pre-trade mid (defaults to `params.S0`).
+        `obs` has shape `(3,)` or `(B, 3)`; `S_prev` is the pre-trade mid (scalar or shape `(B,)`); `None` raises ValueError.
         """
+        S_prev = _require_S_prev(S_prev)
         feats = self._features(obs, n_shares)
         z = torch.as_tensor((feats - self.in_mean) / self.in_std, dtype=torch.float32)
         with torch.no_grad():
             mean, logvar = self.net(z)
         mean = mean.double().numpy() * self.out_std + self.out_mean
         var = np.exp(logvar.double().numpy()) * self.out_std**2
-        S_prev = self.params.S0 if S_prev is None else np.asarray(S_prev, dtype=np.float64).reshape(-1)
         mean[:, 1] += S_prev
         return mean, var
 
-    def sample(self, obs: np.ndarray, n_shares: float, temperature: float, S_prev: float | None = None) -> tuple[float, float]:
-        """Draw `(dS, fill_price)`; the variance is multiplied by `temperature` (0 returns the mean)."""
+    def sample(self, obs: np.ndarray, n_shares: float, temperature: float, S_prev: float) -> tuple[float, float]:
+        """Draw `(dS, fill_price)` given pre-trade mid `S_prev`; the variance is multiplied by `temperature` (0 returns the mean)."""
+        _require_S_prev(S_prev)
         if temperature < 0:
             raise ValueError("temperature must be >= 0")
         mean, var = self.predict(obs, n_shares, S_prev)
@@ -198,24 +205,28 @@ class Ensemble:
             m.fit(part)
         return self
 
-    def predict_members(self, obs: np.ndarray, n_shares, S_prev=None) -> tuple[np.ndarray, np.ndarray]:
+    def predict_members(self, obs: np.ndarray, n_shares, S_prev) -> tuple[np.ndarray, np.ndarray]:
         """Member moments, each of shape `(K, B, 2)`."""
         preds = [m.predict(obs, n_shares, S_prev) for m in self.members]
         return np.stack([p[0] for p in preds]), np.stack([p[1] for p in preds])
 
-    def predict(self, obs: np.ndarray, n_shares, S_prev=None) -> tuple[np.ndarray, np.ndarray]:
+    def predict(self, obs: np.ndarray, n_shares, S_prev) -> tuple[np.ndarray, np.ndarray]:
         """Moments of the uniform mixture over members, each of shape `(B, 2)`."""
         means, vars_ = self.predict_members(obs, n_shares, S_prev)
         mean = means.mean(0)
         return mean, (vars_ + means**2).mean(0) - mean**2
 
-    def disagreement(self, obs: np.ndarray, n_shares, S_prev=None) -> np.ndarray:
-        """Std across member means for `(dS, fill_price)`: shape `(2,)` for a single obs, `(B, 2)` for a batch."""
-        means, _ = self.predict_members(obs, n_shares, S_prev)
+    def disagreement(self, obs: np.ndarray, n_shares) -> np.ndarray:
+        """Std across member means for `(dS, fill_price)`: shape `(2,)` for a single obs, `(B, 2)` for a batch.
+
+        A shift of `S_prev` moves every member's fill mean equally, so the result does not depend on it.
+        """
+        means, _ = self.predict_members(obs, n_shares, S_prev=0.0)
         d = means.std(0)
         return d[0] if np.asarray(obs).ndim == 1 else d
 
-    def sample(self, obs: np.ndarray, n_shares: float, temperature: float, S_prev: float | None = None) -> tuple[float, float]:
+    def sample(self, obs: np.ndarray, n_shares: float, temperature: float, S_prev: float) -> tuple[float, float]:
+        _require_S_prev(S_prev)
         if temperature < 0:
             raise ValueError("temperature must be >= 0")
         means, vars_ = self.predict_members(obs, n_shares, S_prev)
