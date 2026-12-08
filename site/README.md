@@ -15,9 +15,9 @@ Open `index.html` by double-clicking it. No build step; Chart.js and fonts load 
   "impact": { "trade_pct": [0, 1, "... 50"], "temporary_learned": [], "permanent_learned": [] },
   "optimum": 34393.7,
   "c_real": 34597.0,
-  "calm_dream":      [{ "temperature": 0.1, "dream": 0, "real": 0, "world_model": 0, "optimiser": 0 }],
-  "uncertain_dream": [{ "temperature": 0.1, "dream": 0, "real": 0, "world_model": 0, "optimiser": 0 }],
-  "penalty":         [{ "beta": 0, "temperature": 1.0, "dream": 0, "real": 0, "world_model": 0, "optimiser": 0 }]
+  "wobble_dial": [{ "dial": 0.1, "dream": 0, "real": 0, "real_range": [0, 0], "world_model": 0, "optimiser": 0 }],
+  "doubt_dial":  [{ "dial": 1, "dream": 0, "real": 0, "real_range": [0, 0], "world_model": 0, "optimiser": 0 }],
+  "penalty":     [{ "beta": 0, "dial": 1.0, "dream": 0, "real": 0, "real_range": [0, 0], "world_model": 0, "optimiser": 0 }]
 }
 ```
 
@@ -25,7 +25,7 @@ Open `index.html` by double-clicking it. No build step; Chart.js and fonts load 
 - `buffer_trades`: the rows the world model was fit on (a sample is fine). `trade_pct = 100 * n_shares / X`, `fill_drop = S_prev - fill_price`, `price_drop = -dS`.
 - `impact`: the world model's mean prediction at the start of a day (obs `[1, 1, 0]`, `S_prev = S0`), for sales of 0 to 50 percent of `X`. `temporary_learned = S0 - fill_price`, `permanent_learned = -dS`.
 - `optimum`: real-market objective of the Almgren-Chriss plan. `c_real`: objective of the controller trained in the real market.
-- `calm_dream`, `uncertain_dream`: one entry per dream temperature for the two dream modes. `penalty`: one entry per disagreement-penalty `beta` (0, 0.5, 2). Each entry has the dream and real objectives of the dream-trained controller and the gap split `world_model = real - c_real`, `optimiser = c_real - optimum`. Groups that are missing or empty are left out of chapters 6 and 7.
-- From `results/results.json` of the experiment branch: `optimum = bench.ac.objective`, `c_real = c_real.objective`, `step2` gives one dream mode per temperature and `step4` gives `penalty` per beta.
+- `wobble_dial`: one entry per dream temperature (`dial`; the dial scales the dream's price wobble). `doubt_dial`: one entry per ensemble-disagreement scale (`dial`; each dream day follows one random ensemble member, with its disagreement exaggerated by the dial). `penalty`: one entry per disagreement-penalty `beta` (0, 0.5, 2). Each entry has the dream and real objectives of the dream-trained controller, `real_range` = `[min, max]` of the real objective across the 5 training runs (optional; drawn as a faint range on the real bar), and the gap split `world_model = real - c_real`, `optimiser = c_real - optimum`. Groups that are missing or empty are left out of chapters 6 and 7; if all three are missing, those chapters fall back to labelled placeholder data.
+- From `results/results.json` of the experiment branch: `optimum = bench.ac.objective`, `c_real = c_real.objective`, `step2` gives `wobble_dial` per temperature and `step4` gives `penalty` per beta.
 
 Opened from disk, browsers block `fetch`, so the page also accepts `data/results.js` containing `window.LWM_RESULTS = { ... };` with the same object.

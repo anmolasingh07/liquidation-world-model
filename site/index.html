@@ -149,23 +149,23 @@
 <section class="chapter" id="ch6">
   <h2><span class="num">6</span>Practising in the dream</h2>
   <p class="story">A robot <span class="you">trader</span> practises thousands of days inside a
-    <span class="term" data-tip="Calm dream: every dreamt day follows the apprentices' shared best guess, so they never seem unsure.">calm dream</span>, an
-    <span class="term" data-tip="Uncertain dream: each dreamt day follows one apprentice picked at random, so places where they disagree feel bumpy.">uncertain dream</span> or a dream with a
+    <span class="term" data-tip="Wobble dial dream: the dial changes how much prices wobble in the dream. Turned down, the dream market is calmer than the real one, so holding shares looks safe and the trader sells too late. Turned up, it is wilder, so the trader sells too early.">wobble dial dream</span>, a
+    <span class="term" data-tip="Doubt dial dream: prices wobble realistically. Each dream day follows one of the five apprentices, picked at random, and the dial exaggerates how much that apprentice disagrees with the others about how the market works.">doubt dial dream</span> or a dream with a
     <span class="term" data-tip="Penalty: the robot pays extra in the dream for sales where the apprentices disagree; its strength is called beta.">penalty</span>
-    for guessing, whose <span class="term" data-tip="Temperature: how much random wobble the dream adds. 1 is the amount the apprentice actually saw; lower is calmer, higher is stormier.">temperature</span>
-    sets how wild the days are, and then we see what it really pays in the real market.</p>
+    for guessing, and then we see what it really pays in the real market.</p>
   <figure class="fig" id="fig6">
     <p class="placeholder-tag" hidden></p>
     <div class="controls">
       <div class="seg modes" role="group" aria-label="Kind of dream"></div>
     </div>
     <div class="controls">
-      <span class="ctl-label item-label">Temperature</span>
+      <span class="ctl-label item-label">Wobble dial</span>
       <div class="seg items" role="group" aria-label="Robot"></div>
     </div>
-    <div class="readouts" aria-live="polite">
+    <div class="readouts four" aria-live="polite">
       <div><span class="key key-box dream"></span><span class="stat-num" id="dream6-out"></span><span class="stat-lbl">what the dream said it would cost</span></div>
       <div><span class="key key-box real"></span><span class="stat-num" id="real6-out"></span><span class="stat-lbl">what the real <span class="market">market</span> charged</span></div>
+      <div><span class="key key-box range"></span><span class="stat-num" id="range6-out"></span><span class="stat-lbl"><span class="term" data-tip="range across 5 practice runs">range across 5 practice runs</span></span></div>
       <div><span class="key key-ink dashed"></span><span class="stat-num" id="opt6-out"></span><span class="stat-lbl">the perfect plan, for comparison</span></div>
     </div>
     <div class="chart-box"><canvas id="chart6" aria-label="Dream score against real score for each robot"></canvas></div>
@@ -182,7 +182,7 @@
       <div class="seg modes" role="group" aria-label="Kind of dream"></div>
     </div>
     <div class="controls">
-      <span class="ctl-label item-label">Temperature</span>
+      <span class="ctl-label item-label">Wobble dial</span>
       <div class="seg items" role="group" aria-label="Robot"></div>
     </div>
     <div class="readouts" aria-live="polite">

@@ -27,9 +27,9 @@
   // Gap split: world_model = real - c_real, optimiser = c_real - optimum.
   function robots(key, rows) {
     return rows.map(function (r) {
-      var o = { dream: r[1], real: r[2], world_model: r[2] - 34000, optimiser: 34000 - 33500 };
+      var o = { dream: r[1], real: r[2], real_range: [r[2] - r[3], r[2] + r[3]], world_model: r[2] - 34000, optimiser: 34000 - 33500 };
       o[key] = r[0];
-      if (key === "beta") o.temperature = 1.0;
+      if (key === "beta") o.dial = 1.0;
       return o;
     });
   }
@@ -42,8 +42,9 @@
     impact: impact,
     optimum: 33500,
     c_real: 34000,
-    calm_dream: robots("temperature", [[0.1, 26000, 60000], [0.5, 32000, 35000], [1.0, 35500, 35500], [1.5, 38000, 37000]]),
-    uncertain_dream: robots("temperature", [[0.1, 30000, 41000], [0.5, 33500, 34800], [1.0, 36500, 35000], [1.5, 39000, 36200]]),
-    penalty: robots("beta", [[0, 35500, 35500], [0.5, 37000, 34900], [2, 38500, 35600]])
+    // [dial or beta, dream score, real score, half-width of the range across 5 practice runs]
+    wobble_dial: robots("dial", [[0.1, 26000, 60000, 6000], [0.5, 32000, 35000, 900], [1.0, 35500, 35500, 700], [1.5, 38000, 37000, 1100]]),
+    doubt_dial: robots("dial", [[1, 35500, 35500, 700], [2, 36800, 35100, 600], [4, 38200, 35900, 900]]),
+    penalty: robots("beta", [[0, 35500, 35500, 700], [0.5, 37000, 34900, 500], [2, 38500, 35600, 800]])
   };
 })(this);

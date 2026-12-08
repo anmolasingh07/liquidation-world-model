@@ -342,6 +342,28 @@
     }
   });
 
+  /* Faint low-to-high range drawn over each bar of one dataset (dataset.ranges[i] = [lo, hi]). */
+  Chart.register({
+    id: "rangeBars",
+    afterDatasetsDraw: function (chart, args, opts) {
+      if (opts.datasetIndex === undefined) return;
+      var ds = chart.data.datasets[opts.datasetIndex], meta = chart.getDatasetMeta(opts.datasetIndex), y = chart.scales.y, ctx = chart.ctx;
+      if (!ds.ranges) return;
+      ctx.save();
+      meta.data.forEach(function (bar, i) {
+        var r = ds.ranges[i];
+        if (!r) return;
+        var top = y.getPixelForValue(r[1]), bot = y.getPixelForValue(r[0]), w = Math.max(6, bar.width * 0.3), x0 = bar.x - w / 2;
+        ctx.fillStyle = alpha(C.ink, 0.16);
+        ctx.fillRect(x0, top, w, bot - top);
+        ctx.strokeStyle = alpha(C.ink, 0.55);
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(x0, top); ctx.lineTo(x0 + w, top); ctx.moveTo(x0, bot); ctx.lineTo(x0 + w, bot); ctx.stroke();
+      });
+      ctx.restore();
+    }
+  });
+
   /* Horizontal dashed line, e.g. the perfect plan's score. */
   Chart.register({
     id: "hline",
@@ -416,13 +438,27 @@
     return "rgba(" + (n >> 16) + ", " + ((n >> 8) & 255) + ", " + (n & 255) + ", " + a + ")";
   }
 
+  // Robots trained in the dream, in three groups: wobble dial and doubt dial dreams (one per dial setting)
+  // and the disagreement penalty (one per beta, at wobble dial 1).
+  function robotGroups(R) {
+    return [
+      { name: "wobble dial dream", btn: "wobble dial", rows: R.wobble_dial, key: "dial", item: "Wobble dial", axis: "wobble dial", short: "wobble " },
+      { name: "doubt dial dream", btn: "doubt dial", rows: R.doubt_dial, key: "dial", item: "Doubt dial", axis: "doubt dial", short: "doubt " },
+      { name: "penalty", btn: "penalty", rows: R.penalty, key: "beta", item: "Penalty strength", axis: "penalty strength (beta)", short: "beta " }
+    ].filter(function (g) { return g.rows && g.rows.length; });
+  }
+
   function renderResults(R) {
     var ph = !!R.placeholder, mark = ph ? "PLACEHOLDER" : null, tail = ph ? " (placeholder numbers)" : "";
+    var groups = robotGroups(R), RR = R;
+    if (!groups.length) { RR = window.LWM_PLACEHOLDER; groups = robotGroups(RR); }
+    var ph67 = !!RR.placeholder, mark67 = ph67 ? "PLACEHOLDER" : null, tail67 = ph67 ? " (placeholder numbers)" : "";
     ["fig4", "fig5", "fig6", "fig7"].forEach(function (id) {
-      var fig = $(id), tag = fig.querySelector(".placeholder-tag");
-      fig.classList.toggle("is-placeholder", ph);
-      tag.hidden = !ph;
-      tag.textContent = "Placeholder data: site/data/results.json does not exist yet, so the numbers in this picture are invented.";
+      var fig = $(id), tag = fig.querySelector(".placeholder-tag"), p = id === "fig6" || id === "fig7" ? ph67 : ph;
+      fig.classList.toggle("is-placeholder", p);
+      tag.hidden = !p;
+      tag.textContent = ph ? "Placeholder data: site/data/results.json does not exist yet, so the numbers in this picture are invented."
+        : "Placeholder data: site/data/results.json has no dream results yet, so the numbers in this picture are invented.";
     });
     var maxTried = R.max_tried_pct || 10, triedTxt = String(+maxTried.toFixed(1));
     var imp = R.impact, xs = imp.trade_pct;
@@ -526,15 +562,8 @@
         " at a " + triedTxt + "% sale, which it has seen, but by " + off("fill", xmax) + " at " + xmax + "%, which it never has" + tail + ".";
     })();
 
-    // Robots trained in the dream, in three groups: calm dream and uncertain dream (one per temperature)
-    // and the disagreement penalty (one per beta, at temperature 1).
-    var groups = [
-      { name: "calm dream", rows: R.calm_dream, key: "temperature", item: "Temperature", axis: "dream temperature", short: "temp. " },
-      { name: "uncertain dream", rows: R.uncertain_dream, key: "temperature", item: "Temperature", axis: "dream temperature", short: "temp. " },
-      { name: "penalty", rows: R.penalty, key: "beta", item: "Penalty strength", axis: "penalty strength (beta)", short: "beta " }
-    ].filter(function (g) { return g.rows && g.rows.length; });
     function itemLabels(g) { return g.rows.map(function (r) { return String(r[g.key]); }); }
-    function startItem(g) { return Math.max(0, g.rows.findIndex(function (r) { return g.key === "beta" ? r.beta === 0.5 : r.temperature === 1; })); }
+    function startItem(g) { return Math.max(0, g.rows.findIndex(function (r) { return g.key === "beta" ? r.beta === 0.5 : r.dial === 1; })); }
     function setPressed(sel, i) {
       document.querySelectorAll(sel + " button").forEach(function (b, j) { b.classList.toggle("on", j === i); b.setAttribute("aria-pressed", j === i); });
     }
@@ -546,7 +575,7 @@
         fig.querySelector(".item-label").textContent = g.item;
         segButtons(fig.querySelector(".items"), itemLabels(g), ii, function (i) { ii = i; onChange(gi, ii, false); });
       }
-      segButtons(fig.querySelector(".modes"), groups.map(function (g) { return g.name; }), gi, function (i) {
+      segButtons(fig.querySelector(".modes"), groups.map(function (g) { return g.btn; }), gi, function (i) {
         gi = i; ii = startItem(groups[gi]); items(); onChange(gi, ii, true);
       });
       items();
@@ -567,10 +596,15 @@
             x: { title: axisTitle(""), grid: { display: false } },
             y: { min: 0, title: axisTitle("total cost, lower is better"), ticks: { callback: kToDollars } }
           },
+          interaction: { mode: "index", intersect: false },
           plugins: {
-            hline: { y: R.optimum }, watermark: { text: mark },
+            hline: { y: RR.optimum }, watermark: { text: mark67 }, rangeBars: { datasetIndex: 1 },
             tooltip: { callbacks: { title: function (items) { var g = groups[picker.get()[0]]; return g.name + ", " + g.axis + " " + items[0].label; },
-                                    label: function (it) { return " " + it.dataset.label + ": " + money(it.parsed.y); } } }
+                                    label: function (it) { return " " + it.dataset.label + ": " + money(it.parsed.y); },
+                                    afterLabel: function (it) {
+                                      var r = it.datasetIndex === 1 && groups[picker.get()[0]].rows[it.dataIndex].real_range;
+                                      return r ? " range across 5 practice runs: " + money(r[0]) + " to " + money(r[1]) : "";
+                                    } } }
           },
           onClick: function (e, els) { if (els.length) picker.setItem(els[0].index); }
         }
@@ -582,12 +616,16 @@
         chart.options.scales.x.title.text = g.axis;
         chart.data.datasets[0].data = rows.map(function (r) { return r.dream; });
         chart.data.datasets[1].data = rows.map(function (r) { return r.real; });
+        chart.data.datasets[1].ranges = rows.map(function (r) { return r.real_range || null; });
+        chart.options.scales.y.suggestedMax = Math.max.apply(null, rows.map(function (r) { return r.real_range ? r.real_range[1] : r.real; }));
         chart.data.datasets[0].backgroundColor = rows.map(function (r, j) { return j === i ? C.dreamFill : alpha(C.ink, 0.06); });
         chart.data.datasets[0].borderColor = rows.map(function (r, j) { return j === i ? C.ink : alpha(C.ink, 0.45); });
         chart.data.datasets[1].backgroundColor = rows.map(function (r, j) { return j === i ? C.market : alpha(C.market, 0.4); });
         $("dream6-out").textContent = money(rows[i].dream);
         $("real6-out").textContent = money(rows[i].real);
-        $("opt6-out").textContent = money(R.optimum);
+        var rr = rows[i].real_range;
+        $("range6-out").textContent = rr ? "$" + (rr[0] / 1000).toFixed(1) + "k–" + (rr[1] / 1000).toFixed(1) + "k" : "not given";
+        $("opt6-out").textContent = money(RR.optimum);
         chart.update();
         notice(g);
       }
@@ -595,15 +633,16 @@
         if (g.key === "beta") {
           var b = g.rows.reduce(function (a, r) { return r.real < a.real ? r : a; });
           $("ch6-notice").innerHTML = "<strong>Notice:</strong> with penalty strength " + b.beta + " the robot paid the least in the real market (" + money(b.real) +
-            "), because the penalty kept it away from sales the apprentices were unsure about" + tail + ".";
+            "), because the penalty kept it away from sales the apprentices were unsure about" + tail67 + ".";
           return;
         }
         var w = g.rows.reduce(function (a, r) { return r.real - r.dream > a.real - a.dream ? r : a; });
-        var what = g.key === "beta" ? "with penalty strength " + w.beta : "in the " + g.name + " at temperature " + w.temperature;
-        var why = g.key === "temperature" && w.temperature < 1 ? "; a dream calmer than reality teaches the robot to take risks that do not pay off" : "";
+        var what = "in the " + g.name + " with the dial at " + w.dial;
+        var why = g.name !== "wobble dial dream" ? "" : w.dial < 1 ? "; with the dial turned down, holding shares looked safe, so the robot sold too late"
+          : w.dial > 1 ? "; with the dial turned up, the robot sold too early" : "";
         $("ch6-notice").innerHTML = "<strong>Notice:</strong> " + (w.real > w.dream
           ? what + " the dream promised " + money(w.dream) + " but the real market charged " + money(w.real) + why
-          : "every " + g.name + " robot paid the real market no more than its dream promised, so this dream was never too kind") + tail + ".";
+          : "every " + g.name + " robot paid the real market no more than its dream promised, so this dream was never too kind") + tail67 + ".";
       }
       draw.apply(null, picker.get());
     })();
@@ -623,7 +662,7 @@
             y: { stacked: true, grid: { display: false } }
           },
           plugins: {
-            watermark: { text: mark },
+            watermark: { text: mark67 },
             tooltip: { callbacks: { label: function (it) { return " " + it.dataset.label + ": " + money(it.parsed.x); } } }
           },
           onClick: function (e, els) { if (els.length) picker.setItem(els[0].index); }
@@ -653,8 +692,8 @@
       var same = Math.max.apply(null, o) - Math.min.apply(null, o) < 1;
       $("ch7-notice").innerHTML = "<strong>Notice:</strong> " + (same
         ? "the practice's fault is the same " + money(o[0]) + " for every robot because it only depends on the real-market robot, so the robots differ only in the dream's fault, which is smallest for the " +
-          bestName.name + " at " + (bestName.key === "beta" ? "penalty strength " + best.beta : "temperature " + best.temperature)
-        : "the dream's fault changes from robot to robot far more than the practice's fault") + tail + ".";
+          bestName.name + (bestName.key === "beta" ? " at penalty strength " + best.beta : " with the dial at " + best.dial)
+        : "the dream's fault changes from robot to robot far more than the practice's fault") + tail67 + ".";
     })();
   }
 

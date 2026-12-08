@@ -104,6 +104,8 @@ button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .key-box.real { background: var(--market); }
 .key-box.wm { background: var(--ink); }
 .key-box.opt { background: var(--grey); }
+.key-box.range { width: .45rem; margin-left: .225rem; background: rgba(26, 26, 26, .16); border-top: 1.5px solid rgba(26, 26, 26, .55); border-bottom: 1.5px solid rgba(26, 26, 26, .55); }
+.readouts.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .readouts.legend .stat-lbl { font-size: .9rem; color: var(--ink); }
 
 .chart-box { position: relative; height: 22rem; }
@@ -145,7 +147,7 @@ button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
   .queue-wrap { grid-template-columns: 1fr; gap: 1.25rem; }
   .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
   .stats .stat-num { font-size: 1.1rem; }
-  .readouts { grid-template-columns: 1fr; gap: .5rem; }
+  .readouts, .readouts.four { grid-template-columns: 1fr; gap: .5rem; }
   .readouts > div { flex-direction: row; align-items: baseline; gap: .6rem; }
   .readouts .stat-num { font-size: 1.15rem; min-width: 5.5rem; }
   .chart-box { height: 17rem; }
