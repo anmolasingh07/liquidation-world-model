@@ -70,11 +70,12 @@ def impact_curves(
     obs: np.ndarray | None = None,
     max_frac: float = 0.5,
     n_points: int = 51,
+    S_prev: float | None = None,
 ) -> dict[str, np.ndarray]:
     """Learned vs true impact for trade sizes 0..max_frac * X at obs (default: episode start).
 
-    Learned impact uses world_model.sample(..., temperature=0) relative to the zero-trade
-    prediction (obs carries no price level): temporary = fill(0) - fill(n),
+    Learned impact uses world_model.sample(obs, n, 0.0, S_prev) (S_prev defaults to S0) relative
+    to the zero-trade prediction: temporary = fill(0) - fill(n),
     permanent = dS(0) - dS(n). True: eta * n / tau and gamma * n.
     """
     p = params if params is not None else MarketParams()
@@ -82,8 +83,9 @@ def impact_curves(
     if max_frac > o[1] + 1e-12 or o[0] * p.N < 1.5:
         raise ValueError("obs must hold >= max_frac * X shares and not be the final (forced-sale) step")
     n = np.linspace(0.0, max_frac * p.X, n_points)
-    pred = np.array([world_model.sample(o, float(ni), 0.0) for ni in n])
-    dS0, fill0 = world_model.sample(o, 0.0, 0.0)
+    S = p.S0 if S_prev is None else float(S_prev)
+    pred = np.array([world_model.sample(o, float(ni), 0.0, S) for ni in n])
+    dS0, fill0 = world_model.sample(o, 0.0, 0.0, S)
     return {
         "n_shares": n,
         "temporary_learned": fill0 - pred[:, 1],
@@ -99,11 +101,12 @@ def plot_impact_curve(
     obs: np.ndarray | None = None,
     max_frac: float = 0.5,
     n_points: int = 51,
+    S_prev: float | None = None,
     path: str | os.PathLike | None = None,
 ) -> Figure:
     """Learned vs true temporary (fill) and permanent (dS) impact over trade sizes 0..50% of X."""
     p = params if params is not None else MarketParams()
-    c = impact_curves(world_model, p, obs, max_frac, n_points)
+    c = impact_curves(world_model, p, obs, max_frac, n_points, S_prev)
     pct = 100.0 * c["n_shares"] / p.X
     fig = Figure(figsize=(10, 4))
     for ax, kind, title in zip(fig.subplots(1, 2), ("temporary", "permanent"), ("fill price impact", "price move impact")):

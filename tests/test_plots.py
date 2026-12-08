@@ -21,11 +21,11 @@ class LinearWorldModel:
         self.p, self.es, self.gs = params, eta_scale, gamma_scale
         self.rng = np.random.default_rng(seed)
 
-    def sample(self, obs, n_shares, temperature):
+    def sample(self, obs, n_shares, temperature, S_prev):
         p = self.p
         v = n_shares / p.tau
         noise = temperature * p.sigma * np.sqrt(p.tau) * self.rng.standard_normal()
-        return noise - p.tau * self.gs * p.gamma * v, p.S0 - self.es * p.eta * v
+        return noise - p.tau * self.gs * p.gamma * v, S_prev - self.es * p.eta * v
 
 
 class SellFraction:
@@ -96,3 +96,15 @@ def test_impact_curves_rejects_infeasible_obs():
         impact_curves(wm, P, obs=np.array([1.0 / P.N, 1.0, 0.0]))
     c = impact_curves(wm, P, obs=np.array([0.5, 0.6, 0.0]))
     np.testing.assert_allclose(c["temporary_learned"], c["temporary_true"], atol=1e-12)
+
+
+def test_plot_impact_curve_with_real_world_models(tmp_path):
+    from tests.test_world_model import make_buffer
+    from world_model import Ensemble, WorldModel
+
+    buf = make_buffer(P, 300, seed=1)
+    for wm in (WorldModel(P, seed=0, epochs=2).fit(buf), Ensemble(K=2, params=P, seed=0, epochs=2).fit(buf)):
+        c = impact_curves(wm, P, n_points=6)
+        for k in ("temporary_learned", "permanent_learned"):
+            assert np.all(np.isfinite(c[k])) and c[k][0] == 0.0
+        plot_impact_curve(wm, P, n_points=6, path=tmp_path / "wm.png")
