@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import torch
 
 from market import MarketParams, TrueMarket
 
@@ -41,6 +42,7 @@ class RandomPolicy:
         return float(min(self.rng.uniform(0.0, 2.0 * x_left / steps_left), self.max_frac * p.X))
 
 
+@torch.inference_mode()
 def rollout(policy, market, n: int, source: str, start_id: int = 0) -> pd.DataFrame:
     """Run `n` episodes of `policy` on `market`; one row per step, episode ids from `start_id`."""
     cols = {c: [] for c in SCHEMA}

@@ -1,0 +1,17 @@
+[step1] {'rows': 38000, 'slopes': {'gamma_0_50': 1.5146706847793705e-06, 'eta_0_50': 1.8400544033616693e-05, 'gamma_0_10': 1.985508256309193e-06, 'eta_0_10': 1.9943855598002416e-05}}
+[done] c_real: real 34597.0 (96s)
+[done] dream_T0.1: real 67117.0 (157s)
+[done] dream_T1.5: real 36655.4 (160s)
+[done] pen_beta0.0: real 35284.0 (163s)
+[done] dream_T0.5: real 34779.2 (165s)
+[done] dream_T1.0: real 35284.0 (166s)
+[done] pen_beta2.0: real 35532.8 (200s)
+[done] pen_beta0.5: real 34905.7 (206s)
+[done] m_all_T1.0: real 37657.5 (110s)
+[done] iter1_T1.0: real 40216.9 (42s)
+[step5] round 1: real 40216.9
+[done] iter2_T1.0: real 35826.9 (22s)
+[step5] round 2: real 35826.9
+[done] iter3_T1.0: real 36299.5 (39s)
+[step5] round 3: real 36299.5
+done in 5.0 min

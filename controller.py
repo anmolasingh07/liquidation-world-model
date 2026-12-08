@@ -45,3 +45,28 @@ class Controller:
 
     def act(self, obs: np.ndarray) -> float:
         return self.fraction(obs) * obs[1] * self.X
+
+
+class ControllerBatch:
+    """C Controllers acting on one batch: row b uses controller b // n_rollouts (blocks of n_rollouts rows).
+
+    `act(obs (C * n_rollouts, 3)) -> (C * n_rollouts,)` matches `Controller.act` row by row.
+    """
+
+    def __init__(self, thetas: np.ndarray, n_rollouts: int = 1, X: float = MarketParams.X):
+        ctrls = [Controller.from_params(th, X=X) for th in np.atleast_2d(np.asarray(thetas, dtype=np.float64))]
+        self.W1 = np.stack([c.W1 for c in ctrls])  # (C, HIDDEN, N_INPUTS)
+        self.b1 = np.stack([c.b1 for c in ctrls])
+        self.w2 = np.stack([c.w2 for c in ctrls])
+        self.b2 = np.array([c.b2 for c in ctrls])
+        self.n_rollouts = n_rollouts
+        self.X = float(X)
+
+    def fraction(self, obs: np.ndarray) -> np.ndarray:
+        o = np.asarray(obs[:, :N_INPUTS], dtype=np.float64).reshape(len(self.b2), self.n_rollouts, N_INPUTS)
+        h = np.tanh(np.matmul(self.W1[:, None], o[..., None])[..., 0] + self.b1[:, None])
+        z = np.matmul(self.w2[:, None, None, :], h[..., None])[..., 0, 0] + self.b2[:, None]
+        return (0.5 * (1.0 + np.tanh(0.5 * z))).reshape(-1)
+
+    def act(self, obs: np.ndarray) -> np.ndarray:
+        return self.fraction(obs) * obs[:, 1] * self.X

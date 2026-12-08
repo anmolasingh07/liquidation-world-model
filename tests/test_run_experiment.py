@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 from collect import RandomPolicy, rollout as collect_rollout
+from controller import Controller
 from evaluate import evaluate
 from market import MarketParams, TrueMarket
 from run_experiment import PenalisedDreamMarket, impact_slopes
@@ -52,3 +53,15 @@ def test_impact_slopes_recover_linear_truth():
     for tag in ("0_50", "0_10"):
         assert s[f"gamma_{tag}"] == pytest.approx(P.gamma)
         assert s[f"eta_{tag}"] == pytest.approx(P.eta)
+
+
+def test_batched_penalised_matches_unbatched(ens):
+    from controller import ControllerBatch
+    from evaluate import batch_rollout, episode_costs
+    from run_experiment import BatchPenalisedDreamMarket
+
+    th = np.zeros(Controller.n_params)
+    th[-1] = -3.0
+    expected = episode_costs(Controller.from_params(th), lambda: PenalisedDreamMarket(ens, 1.0, 2.0, seed=3), 4)
+    got = batch_rollout(ControllerBatch(th, 4), PenalisedDreamMarket(ens, 1.0, 2.0, seed=3).batch(1, 4))[1]
+    np.testing.assert_allclose(got, expected, rtol=1e-5)
