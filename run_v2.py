@@ -48,10 +48,12 @@ MODE = "epistemic"
 X_BIN = 0.05  # coverage cells: one t_left_frac value x one x_left_frac bin of this width
 MIN_CELL_ROWS = 500
 V1_GAP = "epistemic_T1.0"
+GRID = 20  # zero-trade diagnostic: GRID x GRID cells of (t_left_frac, x_left_frac)
 
 P = MarketParams()
 BUFFER = Path("data/buffer.parquet")
 V1 = Path("results/results.json")
+V1_M_MAIN = Path("results/models/m_main.pt")  # v1 M_main, world-model seed 0
 OUT = Path("results_v2")
 MODELS = OUT / "models"
 CTRLS = OUT / "controllers"
@@ -234,6 +236,56 @@ def compute(fits: list[dict], boots: list[dict], ctrls: dict, bench: dict, plug:
     }
 
 
+def zero_trade_grid(ens: Ensemble) -> dict:
+    """Predicted E[dS] at n_shares = 0 (truth 0) at the centre of each GRID x GRID (t_left_frac, x_left_frac) cell.
+
+    t_left_frac takes the GRID pre-trade values 1, 1 - 1/N, ..., 1/N (N = GRID); x_left_frac the bin centres
+    (i + 0.5) / GRID; last_return = 0 (its value at every episode start). Rows of `mean` are t, columns are x.
+    """
+    t = (P.N - np.arange(GRID)) / P.N
+    x = (np.arange(GRID) + 0.5) / GRID
+    tt, xx = np.meshgrid(t, x, indexing="ij")
+    obs = np.column_stack([tt.ravel(), xx.ravel(), np.zeros(tt.size)])
+    means, _ = ens.predict_members(obs, np.zeros(len(obs)), np.full(len(obs), P.S0))
+    members = means[..., 0].reshape(ens.K, GRID, GRID)
+    mean = members.mean(0)
+    i, j = np.unravel_index(np.abs(mean).argmax(), mean.shape)
+    return {"t_left_frac": t.tolist(), "x_left_frac": x.tolist(), "mean": mean.tolist(),
+            "max_abs": float(np.abs(mean).max()), "argmax": {"t_left_frac": float(t[i]), "x_left_frac": float(x[j])},
+            "mean_abs": float(np.abs(mean).mean()), "max_abs_member": float(np.abs(members).max())}
+
+
+def zero_trade(buf: pd.DataFrame) -> dict:
+    models = {f"v2_s{s}": Ensemble.load(MODELS / f"ens_s{s}.pt") for s in SEEDS}
+    models["v1_M_main_s0"] = Ensemble.load(V1_M_MAIN)
+    rows = np.zeros((GRID, GRID), dtype=int)
+    ti = np.rint((1 - buf["t_left_frac"].to_numpy()) * P.N).astype(int)
+    xi = np.clip(np.floor(buf["x_left_frac"].to_numpy() * GRID + 1e-9).astype(int), 0, GRID - 1)
+    np.add.at(rows, (ti, xi), 1)
+    return {"models": {k: zero_trade_grid(m) for k, m in models.items()}, "v1_m_main_sha256": sha(V1_M_MAIN),
+            "buffer_rows": rows.tolist(), "sigma_true": P.sigma}
+
+
+def zero_trade_plot(Z: dict) -> None:
+    import matplotlib.pyplot as plt
+
+    names = list(Z["models"])
+    vmax = max(Z["models"][n]["max_abs"] for n in names)
+    fig, axes = plt.subplots(2, (len(names) + 1) // 2, figsize=(11, 7), sharex=True, sharey=True, constrained_layout=True)
+    for ax, n in zip(axes.flat, names):
+        g = Z["models"][n]
+        im = ax.imshow(np.asarray(g["mean"]), cmap="RdBu_r", vmin=-vmax, vmax=vmax, origin="upper", aspect="auto",
+                       extent=[0, 1, 0, 1])
+        ax.set_title(f"{n}\nmax |dS| = {g['max_abs']:.3g}", fontsize=9)
+    for ax in axes[-1]:
+        ax.set_xlabel("x_left_frac")
+    for ax in axes[:, 0]:
+        ax.set_ylabel("t_left_frac")
+    fig.colorbar(im, ax=axes, label="predicted E[dS] at n = 0 (truth 0)")
+    fig.savefig(OUT / "zero_trade_dS.png", dpi=120)
+    plt.close(fig)
+
+
 # ---- markdown ------------------------------------------------------------------------------------
 def f0(v: float) -> str:
     return f"{v:,.0f}"
@@ -321,6 +373,31 @@ def write_markdown(R: dict) -> None:
         L.append(f"| {name} | {100 * v['share']:.0f}% | {v['min_cell_rows']:,} | {', '.join(map(str, v['thin_steps'])) or '-'} |")
 
     L += ["", "## 7. Holdings", "", "![holdings](holdings.png)", "", "![C_real holdings](holdings_c_real.png)", ""]
+    Z = R["zero_trade"]
+    L += ["", "## 8. Zero-trade dS diagnostic", "",
+          f"Predicted E[dS] at n_shares = 0 (true value 0) at the centre of each {GRID}x{GRID} (t_left_frac, x_left_frac) "
+          f"cell: t_left_frac in {{1, 0.95, ..., 0.05}} (the {GRID} pre-trade steps), x_left_frac at bin centres 0.025, "
+          f"..., 0.975, last_return = 0. Each model's prediction is its ensemble mean; v1 M_main seed 0 is "
+          f"`{V1_M_MAIN}` (sha256 {Z['v1_m_main_sha256'][:12]}..., matching results/results.json). For scale, the true "
+          f"per-step dS std is sigma = {Z['sigma_true']}, and gamma * 1% of X = {P.gamma * 0.01 * P.X:.3g}.", "",
+          "| model | max abs over grid | at (t_left, x_left) | mean abs | max abs over single members |", "|---|---|---|---|---|"]
+    for n, g in Z["models"].items():
+        a = g["argmax"]
+        L.append(f"| {n} | {g['max_abs']:.2e} | ({a['t_left_frac']:.2f}, {a['x_left_frac']:.3f}) | {g['mean_abs']:.2e} | "
+                 f"{g['max_abs_member']:.2e} |")
+    v1z, v2z = Z["models"]["v1_M_main_s0"]["max_abs"], max(Z["models"][f"v2_s{s}"]["max_abs"] for s in SEEDS)
+    L += ["", f"Worst v2 model: {v2z:.2e}, {v1z / v2z:.1f}x below v1 M_main's {v1z:.2e}. Every cell holds >= "
+          f"{min(map(min, Z['buffer_rows'])):,} rows of the v2 buffer; v1 M_main was fit on 38k rows of full-day episodes, "
+          "so its corner errors (low t_left with high x_left, high t_left with low x_left) are probably in cells its buffer rarely reached.",
+          "", "![zero-trade dS](zero_trade_dS.png)", ""]
+    hdr = "| t_left \\ x_left | " + " | ".join(f"{x:.3f}" for x in Z["models"]["v2_s0"]["x_left_frac"]) + " |"
+    sep = "|---" * (GRID + 1) + "|"
+    grids = [("buffer rows (all 500k)", Z["buffer_rows"], lambda v: f"{v:,}")]
+    grids += [(f"{n}: predicted E[dS] at n = 0 (x 1e-3)", g["mean"], lambda v: f"{1e3 * v:.1f}") for n, g in Z["models"].items()]
+    for title, grid, fmt in grids:
+        L += [f"<details><summary>{title}</summary>", "", hdr, sep]
+        L += [f"| {t:.2f} | " + " | ".join(fmt(v) for v in row) + " |" for t, row in zip(Z["models"]["v2_s0"]["t_left_frac"], grid)]
+        L += ["", "</details>", ""]
     (OUT / "results.md").write_text("\n".join(L))
 
 
@@ -330,6 +407,7 @@ def plots(R: dict) -> None:
                    "plug-in AC": np.asarray(R["plugin_ac"]["holdings"])}, P, path=OUT / "holdings.png")
     plot_holdings({**{f"C_real s{s}": H(f"c_real_s{s}") for s in SEEDS}, "plug-in AC": np.asarray(R["plugin_ac"]["holdings"])},
                   P, path=OUT / "holdings_c_real.png")
+    zero_trade_plot(R["zero_trade"])
 
 
 def main() -> None:
@@ -340,6 +418,8 @@ def main() -> None:
     ap.add_argument("--out", default=str(OUT), help="output dir (change only for smoke tests)")
     ap.add_argument("--report-only", action="store_true", help="rebuild results.md and plots from results.json")
     args = ap.parse_args()
+    if Path(args.out).resolve() in {Path(d).resolve() for d in ("results", "site")}:
+        ap.error("--out must not be results/ or site/ (v1 outputs; run_v2 only reads results/results.json)")
     set_out(args.out)
     if args.report_only:
         R = json.loads((OUT / "results.json").read_text())
@@ -365,6 +445,7 @@ def main() -> None:
         ctrls = {k: f.result() for k, f in (real_futs | dream_futs).items()}
         boots = [f.result() for f in boot_futs]
     R = compute(fits, boots, ctrls, bench, plug, buf, G)
+    R["zero_trade"] = zero_trade(buf)
     R["wall_seconds"] = time.time() - t0
     R = json.loads(json.dumps(R, default=float))
     (OUT / "results.json").write_text(json.dumps(R, indent=1))
