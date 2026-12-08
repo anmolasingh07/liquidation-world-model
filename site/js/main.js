@@ -105,6 +105,7 @@
 
     function reset() {
       if (anim) cancelAnimationFrame(anim);
+      anim = null;
       st = { S: P.S0, x: P.X, turn: 1, cost: 0, eaten: 0, sold: false, lastFill: null };
       drawQueue(0);
       update();
