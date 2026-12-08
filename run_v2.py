@@ -74,10 +74,13 @@ def true_batch(n: int = N_EVAL):
 
 
 # ---- world models --------------------------------------------------------------------------------
-def diagnostics(ens: Ensemble, df: pd.DataFrame) -> dict:
+def diagnostics(ens: Ensemble, df: pd.DataFrame, chunk: int = 50_000) -> dict:
+    """impact_slopes plus run_experiment.learned_sigma, computed over row chunks to bound per-worker memory."""
     s = impact_slopes(ens)
-    return {"gamma": s["gamma_0_10"], "eta": s["eta_0_10"], "sigma": learned_sigma(ens, df)["total"],
-            "sigma_aleatoric": learned_sigma(ens, df)["aleatoric"], "slopes": s}
+    sig = [(learned_sigma(ens, df.iloc[i:i + chunk]), len(df.iloc[i:i + chunk])) for i in range(0, len(df), chunk)]
+    avg = lambda k: float(sum(v[k] * n for v, n in sig) / len(df))
+    return {"gamma": s["gamma_0_10"], "eta": s["eta_0_10"], "sigma": avg("total"), "sigma_aleatoric": avg("aleatoric"),
+            "slopes": s}
 
 
 def fit_job(s: int, out: str) -> dict:
