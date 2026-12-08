@@ -278,7 +278,7 @@ def zero_trade_plot(Z: dict) -> None:
     for ax, n in zip(axes.flat, names):
         g = Z["models"][n]
         im = ax.imshow(np.asarray(g["mean"]), cmap="RdBu_r", vmin=-vmax, vmax=vmax, origin="upper", aspect="auto",
-                       extent=[0, 1, 0, 1])
+                       extent=[0, 1, 0.5 / P.N, 1 + 0.5 / P.N])  # row centres at t_left_frac = 1, ..., 1/N
         ax.set_title(f"{n}\nmax |dS| = {g['max_abs']:.3g}", fontsize=9)
     for ax in axes[-1]:
         ax.set_xlabel("x_left_frac")
