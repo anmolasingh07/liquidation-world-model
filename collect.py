@@ -43,11 +43,14 @@ class RandomPolicy:
 
 
 @torch.inference_mode()
-def rollout(policy, market, n: int, source: str, start_id: int = 0) -> pd.DataFrame:
-    """Run `n` episodes of `policy` on `market`; one row per step, episode ids from `start_id`."""
+def rollout(policy, market, n: int, source: str, start_id: int = 0, starts=None) -> pd.DataFrame:
+    """Run `n` episodes of `policy` on `market`; one row per step, episode ids from `start_id`.
+
+    `starts`, if given, is a length-`n` sequence of `(x_frac, steps_left)` passed to `market.reset`.
+    """
     cols = {c: [] for c in SCHEMA}
     for e in range(n):
-        obs = market.reset()
+        obs = market.reset() if starts is None else market.reset(*starts[e])
         done = False
         while not done:
             next_obs, fill_price, done, info = market.step(policy.act(obs))
@@ -97,12 +100,26 @@ def _write(df: pd.DataFrame, path: Path) -> None:
     os.replace(tmp, path)
 
 
-def main(n: int = 2000, path: str | os.PathLike = BUFFER_PATH, seed: int = 0) -> pd.DataFrame:
-    """Write a fresh buffer of `n` random-policy episodes, replacing any existing one."""
+def random_starts(n_rows: int, params: MarketParams, seed: int, x_low: float = 0.05) -> list[tuple[float, int]]:
+    """Episode starts `(x_frac ~ U(x_low, 1), steps_left ~ U{1..N})` whose episode lengths sum to exactly `n_rows`
+    (the last episode is shortened to fit)."""
+    rng = np.random.default_rng(seed)
+    starts, total = [], 0
+    while total < n_rows:
+        steps_left = min(int(rng.integers(1, params.N + 1)), n_rows - total)
+        starts.append((float(rng.uniform(x_low, 1.0)), steps_left))
+        total += steps_left
+    return starts
+
+
+def main(n_rows: int = 500_000, path: str | os.PathLike = BUFFER_PATH, seed: int = 0) -> pd.DataFrame:
+    """Write a fresh buffer of exactly `n_rows` random-policy rows, replacing any existing one. Each episode starts
+    mid-day from a random inventory fraction in [0.05, 1] and random steps left in [1, N] (see `random_starts`)."""
     params = MarketParams()
-    policy_seed, market_seed = (int(s) for s in np.random.SeedSequence(seed).generate_state(2))
+    policy_seed, market_seed, start_seed = (int(s) for s in np.random.SeedSequence(seed).generate_state(3))
+    starts = random_starts(n_rows, params, start_seed)
     policy = RandomPolicy(params, seed=policy_seed)
-    df = rollout(policy, TrueMarket(params, seed=market_seed), n, "random")
+    df = rollout(policy, TrueMarket(params, seed=market_seed), len(starts), "random", starts=starts)
     _write(df, Path(path))
     return df
 

@@ -65,3 +65,50 @@ def test_clipping_and_forced_final_sale():
     np.testing.assert_allclose(obs[:2], [0.0, 0.0])
     with pytest.raises(RuntimeError):
         m.step(0)
+
+
+def test_default_reset_unchanged():
+    """reset() and reset(1.0, N) give the exact full-day episode, matching a hand-rolled simulation."""
+    p = MarketParams()
+    a, b = TrueMarket(p, seed=3), TrueMarket(p, seed=3)
+    rng = np.random.default_rng(3)
+    for _ in range(3):
+        oa, ob = a.reset(), b.reset(1.0, p.N)
+        np.testing.assert_array_equal(oa, [1.0, 1.0, 0.0])
+        np.testing.assert_array_equal(oa, ob)
+        S, x, proceeds = p.S0, p.X, 0.0
+        for k in range(1, p.N + 1):
+            ra, rb = a.step(3000.0), b.step(3000.0)
+            n = x if k == p.N else 3000.0
+            fill = S - p.eta * n / p.tau
+            dS = p.sigma * np.sqrt(p.tau) * rng.standard_normal() - p.tau * p.gamma * n / p.tau
+            S, x, proceeds = S + dS, x - n, proceeds + n * fill
+            assert ra[1] == rb[1] == fill and ra[3]["dS"] == rb[3]["dS"] == dS
+        assert ra[2] and ra[3]["cost"] == rb[3]["cost"] == p.X * p.S0 - proceeds
+
+
+def test_midday_reset():
+    p = MarketParams(sigma=0.0)
+    m = TrueMarket(p, seed=0)
+    obs = m.reset(x_frac=0.4, steps_left=5)
+    np.testing.assert_allclose(obs, [5 / p.N, 0.4, 0.0])
+    proceeds = 0.0
+    for i in range(5):
+        obs, fill, done, info = m.step(1000.0)
+        assert info["step"] == p.N - 5 + i + 1
+        assert done == (i == 4)
+        proceeds += info["n_shares"] * fill
+    assert info["n_shares"] == pytest.approx(0.4 * p.X - 4000.0)
+    assert info["cost"] == pytest.approx(0.4 * p.X * p.S0 - proceeds)
+    np.testing.assert_allclose(obs[:2], [0.0, 0.0])
+    with pytest.raises(RuntimeError):
+        m.step(0)
+    obs = m.reset(x_frac=0.2, steps_left=1)
+    obs, _, done, info = m.step(0)
+    assert done and info["n_shares"] == pytest.approx(0.2 * p.X)
+
+
+@pytest.mark.parametrize("kwargs", [{"x_frac": -0.1}, {"x_frac": 1.5}, {"steps_left": 0}, {"steps_left": 21}, {"steps_left": 2.5}])
+def test_reset_validation(kwargs):
+    with pytest.raises(ValueError):
+        TrueMarket().reset(**kwargs)

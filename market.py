@@ -39,11 +39,18 @@ class TrueMarket:
         self.rng = np.random.default_rng(seed)
         self.reset()
 
-    def reset(self) -> np.ndarray:
+    def reset(self, x_frac: float = 1.0, steps_left: int | None = None) -> np.ndarray:
+        """Start an episode holding `x_frac * X` shares with `steps_left` (default N) steps to go, at `S = S0`."""
         p = self.params
-        self.k = 0
+        steps_left = p.N if steps_left is None else steps_left
+        if not 0.0 <= x_frac <= 1.0:
+            raise ValueError(f"x_frac must be in [0, 1], got {x_frac}")
+        if steps_left != int(steps_left) or not 1 <= steps_left <= p.N:
+            raise ValueError(f"steps_left must be an integer in [1, {p.N}], got {steps_left}")
+        self.k = p.N - int(steps_left)
         self.S = p.S0
-        self.x = p.X
+        self.x = x_frac * p.X
+        self.x_start = self.x
         self.last_return = 0.0
         self.proceeds = 0.0
         return self._obs()
@@ -69,7 +76,7 @@ class TrueMarket:
         self.proceeds += n * fill_price
         info = {"n_shares": n, "dS": dS, "S": self.S, "step": self.k}
         if done:
-            info["cost"] = p.X * p.S0 - self.proceeds
+            info["cost"] = self.x_start * p.S0 - self.proceeds
         return self._obs(), fill_price, done, info
 
     def batch(self, n_copies: int, n_rollouts: int) -> BatchTrueMarket:
