@@ -824,9 +824,9 @@ def conclusions(R: dict) -> list[str]:
 
 def t_tail_2sided(t: float, df: int) -> float:
     """P(|T| > t) for Student's t with `df` degrees of freedom (numerical integration of the density)."""
-    from math import gamma, pi, sqrt
+    from math import exp, lgamma, pi, sqrt
     x = np.linspace(0.0, t, 200_001)
-    pdf = gamma((df + 1) / 2) / (sqrt(df * pi) * gamma(df / 2)) * (1 + x ** 2 / df) ** (-(df + 1) / 2)
+    pdf = exp(lgamma((df + 1) / 2) - lgamma(df / 2)) / sqrt(df * pi) * (1 + x ** 2 / df) ** (-(df + 1) / 2)
     return float(1 - 2 * np.trapezoid(pdf, x))
 
 
