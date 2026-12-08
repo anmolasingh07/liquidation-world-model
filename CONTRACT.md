@@ -12,7 +12,7 @@ only** and must follow this contract when it is built.
 - Selling program: liquidate `X` shares over `N` periods of length `tau`, `T = N * tau`, `t_k = k * tau`.
 - `n_k` = shares sold in period `k` (`k = 1..N`), `v_k = n_k / tau`.
 - `x_k` = shares still held after period `k`; `x_0 = X`, `x_N = 0`, so `n_k = x_{k-1} - x_k`.
-- A *static schedule* is a holdings array `x` of length `N + 1` with `x[0] = X`, `x[N] = 0`.
+- A *static schedule* is a non-increasing holdings array `x` of length `N + 1` with `x[0] = X`, `x[N] = 0`.
 - Cost = implementation shortfall `IS = X * S0 - sum_k n_k * fill_k`.
 - Objective = `mean(IS) + lam * var(IS)`.
 
@@ -65,6 +65,7 @@ Any object with this `reset` / `step` / `obs` interface is a **Market**.
 ## `ac.py` (implemented)
 
 All functions take a `MarketParams`. Holdings arrays are `np.ndarray` of shape `(N + 1,)`.
+The moment functions raise `ValueError` for anything that is not a static schedule (see Conventions).
 
 - `eta_tilde(params) -> float`: `eta - gamma * tau / 2`.
 - `kappa(params) -> float`: the root of `(2 / tau^2) * (cosh(kappa * tau) - 1) = lam * sigma^2 / eta_tilde`,

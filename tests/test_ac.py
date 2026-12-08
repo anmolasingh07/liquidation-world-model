@@ -73,8 +73,18 @@ def test_analytic_ac_beats_twap_and_perturbations(params):
     rng = np.random.default_rng(0)
     for _ in range(200):
         y = x.copy()
-        y[1:-1] += rng.normal(0, 0.01 * params.X, params.N - 1)
+        y[1:-1] += rng.normal(0, 0.002 * params.X, params.N - 1)
+        assert np.all(np.diff(y) <= 0)
         assert objective(params, y) > best
+
+
+def test_rejects_increasing_holdings(params):
+    y = twap_holdings(params)
+    y[1] = params.X + 1.0
+    with pytest.raises(ValueError):
+        expected_cost(params, y)
+    with pytest.raises(ValueError):
+        cost_variance(params, y)
 
 
 def test_expected_cost_matches_ac_form(params):
