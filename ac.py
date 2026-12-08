@@ -30,7 +30,8 @@ def optimal_holdings(params: MarketParams) -> np.ndarray:
     if k * p.T < 1e-8:
         return twap_holdings(p)
     t = np.arange(p.N + 1) * p.tau
-    x = p.X * np.sinh(k * (p.T - t)) / np.sinh(k * p.T)
+    # sinh(k(T-t))/sinh(kT) rewritten with decaying exponentials so large kappa*T cannot overflow.
+    x = p.X * np.exp(-k * t) * -np.expm1(-2.0 * k * (p.T - t)) / -np.expm1(-2.0 * k * p.T)
     x[-1] = 0.0
     return x
 

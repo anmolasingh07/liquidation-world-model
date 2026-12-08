@@ -55,6 +55,17 @@ def test_zero_risk_aversion_is_twap():
     np.testing.assert_allclose(optimal_holdings(p), twap_holdings(p))
 
 
+def test_holdings_finite_for_large_kappa_t():
+    p = MarketParams(N=1000, lam=1e-4)
+    assert kappa(p) * p.T > 1000
+    x = optimal_holdings(p)
+    assert np.all(np.isfinite(x)) and x[0] == pytest.approx(p.X) and x[-1] == 0.0
+    assert np.all(np.diff(x) <= 0)
+    np.testing.assert_allclose(optimal_holdings(MarketParams())[1:-1],
+                               MarketParams().X * np.sinh(kappa(MarketParams()) * (20 - np.arange(1, 20)))
+                               / np.sinh(kappa(MarketParams()) * 20), rtol=1e-12)
+
+
 def test_analytic_ac_beats_twap_and_perturbations(params):
     x = optimal_holdings(params)
     best = objective(params, x)
