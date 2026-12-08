@@ -515,7 +515,7 @@
   function renderResults(R) {
     var ph = !!R.placeholder, mark = ph ? "PLACEHOLDER" : null, tail = ph ? " (placeholder numbers)" : "";
     var groups = robotGroups(R), RR = R;
-    if (!groups.length) { RR = window.LWM_PLACEHOLDER; groups = robotGroups(RR); }
+    if (!groups.some(function (g) { return g.key !== "try"; })) { RR = window.LWM_PLACEHOLDER; groups = robotGroups(RR); }
     var ph67 = !!RR.placeholder, mark67 = ph67 ? "PLACEHOLDER" : null, tail67 = ph67 ? " (placeholder numbers)" : "";
     // Honest unknowns use the loaded results whenever they have loop or all-trades numbers, even if the robot groups fell back.
     var U = (R.learning_loop && R.learning_loop.length) || R.all_trades ? R : RR, tailU = U.placeholder ? " (placeholder numbers)" : "";
