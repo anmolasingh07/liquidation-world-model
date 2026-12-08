@@ -613,6 +613,7 @@ def conclusions(R: dict) -> list[str]:
     max_z = max(abs(slopes[k][g] - P.gamma) / R["boot_se"][k][g] for k in slopes for g in ("gamma_0_50", "gamma_0_10"))
     wm = lambda d: [d[t]["world_model"] for t in d]
     epi_best = min(se2, key=lambda t: se2[t]["real"])
+    pen_best = min(R["step4"], key=lambda beta: R["step4"][beta]["world_model"])
     rounds = R["step5"]
     return [
         f"1. **Data recording is consistent; no fix needed, buffer not regenerated.** On done == True rows "
@@ -642,9 +643,8 @@ def conclusions(R: dict) -> list[str]:
         f"(variance mode: {f(min(wm(s2)))}-{f(max(wm(s2)))}). Dream and real lam*Var agree within "
         f"{f(max(abs(r['dream_lamvar'] - r['real_lamvar']) for r in se2.values()))}. The best is T = {epi_best}, real "
         f"{f(se2[epi_best]['real'])} (C_real {f(R['c_real']['objective'])}, AC {f(b['ac']['objective'])}).",
-        f"5. **Ensemble penalty:** beta = 0.5 gives the smallest world_model gap of step 4 "
-        f"({f(R['step4']['0.5']['world_model'])} vs {f(R['step4']['0.0']['world_model'])} at beta = 0, "
-        f"{f(R['step4']['2.0']['world_model'])} at beta = 2).",
+        f"5. **Ensemble penalty:** beta = {pen_best} gives the smallest world_model gap of step 4 ("
+        + ", ".join(f"{f(r['world_model'])} at beta = {beta}" for beta, r in R["step4"].items()) + ").",
         "6. **The exploratory loop does not converge in 3 rounds.** world_model gap per round (beta = 0 / beta = 0.5): "
         + ", ".join(f"round {e['round']} {f(e['b0']['world_model'])} / {f(e['b05']['world_model'])}" for e in rounds)
         + f" (round 0: {f(R['step4']['0.0']['world_model'])} / {f(R['step4']['0.5']['world_model'])}). Negative gaps "
