@@ -1,0 +1,140 @@
+# CONTRACT.md
+
+Source of truth for all interfaces in this repo. Changing anything here must be
+called out in the PR title. Python 3.12. Seeds are explicit everywhere; there is
+no hidden global RNG state. Runs on CPU or torch `"mps"`; no CUDA assumptions.
+
+Status: **implemented** = `market.py`, `ac.py`. Everything else is **specified
+only** and must follow this contract when it is built.
+
+## Conventions
+
+- Selling program: liquidate `X` shares over `N` periods of length `tau`, `T = N * tau`, `t_k = k * tau`.
+- `n_k` = shares sold in period `k` (`k = 1..N`), `v_k = n_k / tau`.
+- `x_k` = shares still held after period `k`; `x_0 = X`, `x_N = 0`, so `n_k = x_{k-1} - x_k`.
+- A *static schedule* is a non-increasing holdings array `x` of length `N + 1` with `x[0] = X`, `x[N] = 0`.
+- Cost = implementation shortfall `IS = X * S0 - sum_k n_k * fill_k`.
+- Objective = `mean(IS) + lam * var(IS)`.
+
+## `market.py` (implemented)
+
+### `MarketParams` (frozen dataclass)
+
+| field   | default  | meaning |
+|---------|----------|---------|
+| `X`     | 100000   | shares to sell |
+| `N`     | 20       | number of periods |
+| `tau`   | 1.0      | period length |
+| `S0`    | 100.0    | initial mid price |
+| `sigma` | 0.5      | volatility, $/share per sqrt(unit time) |
+| `gamma` | 2.5e-6   | permanent impact, $/share per (share/unit time) |
+| `eta`   | 2e-5     | temporary impact, $/share per (share/unit time) |
+| `lam`   | 1e-6     | risk aversion |
+
+Properties: `T = N * tau`, `eta_tilde = eta - gamma * tau / 2`.
+Construction asserts `eta_tilde > 0`. With the defaults `kappa * T ≈ 2.31`, so the
+optimal schedule is front loaded (first trade ≈ 11.1% of `X` vs 5% for TWAP).
+
+### `TrueMarket(params: MarketParams | None = None, seed: int = 0)`
+
+Ground truth. Discrete Almgren-Chriss dynamics with `xi_k ~ N(0, 1)` iid drawn
+from `numpy.random.default_rng(seed)`:
+
+```
+fill_k = S_{k-1} - eta * v_k
+S_k    = S_{k-1} + sigma * sqrt(tau) * xi_k - tau * gamma * v_k
+```
+
+- `reset() -> obs`: starts a new episode (`k = 0`, `S = S0`, `x = X`). The RNG is
+  **not** reseeded, so consecutive episodes are independent and the whole
+  sequence is reproducible from `seed`.
+- `step(n_shares: float) -> (obs, fill_price, done, info)`:
+  - `n_shares` is clipped to `[0, x_left]`.
+  - On the final step (`k == N`) all remaining shares are sold regardless of `n_shares`.
+  - `fill_price: float` = `fill_k` above. `done: bool` is `True` after step `N`.
+  - `info: dict` has `n_shares` (executed, after clipping/forcing), `dS = S_k - S_{k-1}`,
+    `S = S_k`, `step = k`; when `done`, also `cost` = implementation shortfall of the episode.
+  - Calling `step` after `done` raises `RuntimeError`.
+- `obs`: `np.ndarray`, shape `(3,)`, `float64`:
+  `[t_left_frac, x_left_frac, last_return]` where
+  `t_left_frac = (N - k) / N`, `x_left_frac = x_k / X`,
+  `last_return = dS_k / S_{k-1}` (0.0 right after `reset`).
+
+Any object with this `reset` / `step` / `obs` interface is a **Market**.
+
+## `ac.py` (implemented)
+
+All functions take a `MarketParams`. Holdings arrays are `np.ndarray` of shape `(N + 1,)`.
+The moment functions raise `ValueError` for anything that is not a static schedule (see Conventions).
+
+- `eta_tilde(params) -> float`: `eta - gamma * tau / 2`.
+- `kappa(params) -> float`: the root of `(2 / tau^2) * (cosh(kappa * tau) - 1) = lam * sigma^2 / eta_tilde`,
+  i.e. `kappa = arccosh(1 + lam * sigma^2 * tau^2 / (2 * eta_tilde)) / tau`.
+- `optimal_holdings(params) -> np.ndarray`: `x_j = X * sinh(kappa * (T - t_j)) / sinh(kappa * T)`
+  (TWAP when `kappa * T -> 0`).
+- `twap_holdings(params) -> np.ndarray`: `x_j = X * (1 - j / N)`.
+- `trades(holdings) -> np.ndarray`: shape `(N,)`, `n_k = x_{k-1} - x_k`.
+- `expected_cost(params, holdings) -> float`: exact for `TrueMarket`,
+  `E[IS] = gamma * sum_k n_k * x_k + (eta / tau) * sum_k n_k^2`
+  `= gamma * X^2 / 2 + (eta_tilde / tau) * sum_k n_k^2`.
+- `cost_variance(params, holdings) -> float`: `Var[IS] = sigma^2 * tau * sum_{k=1..N} x_k^2`.
+- `objective(params, holdings) -> float`: `expected_cost + lam * cost_variance`.
+
+## Buffer parquet schema (specified only)
+
+One row per market step (transition). Written/read with pandas + pyarrow.
+
+| column        | dtype   | meaning |
+|---------------|---------|---------|
+| `episode_id`  | int64   | unique per episode within a buffer |
+| `step`        | int32   | `k`, 1..N (the step that produced this row) |
+| `t_left_frac` | float64 | obs **before** the step |
+| `x_left_frac` | float64 | obs **before** the step |
+| `last_return` | float64 | obs **before** the step |
+| `n_shares`    | float64 | shares executed (`info["n_shares"]`, after clipping/forcing) |
+| `dS`          | float64 | `info["dS"]` |
+| `fill_price`  | float64 | fill price returned by `step` |
+| `done`        | bool    | `done` returned by `step` |
+| `source`      | string  | who generated the row, e.g. `"true"`, `"dream"`, `"twap"`, `"ac"`, `"random"`, `"controller"` |
+
+The obs after the step is the next row's obs within the same episode; for the
+final row it is `[0, 0, dS / S_{N-1}]`.
+
+## `WorldModel` (specified only)
+
+Learns `p(dS, fill_price | obs, n_shares)` from buffer data.
+
+- `fit(df: pandas.DataFrame) -> WorldModel`: train on rows matching the buffer schema; returns `self`.
+- `sample(obs: np.ndarray, n_shares: float, temperature: float) -> (dS: float, fill_price: float)`:
+  draw one transition. `temperature = 1.0` samples the learned distribution,
+  `0.0` returns its mode/mean, `> 1` widens it. Randomness comes from a seeded RNG owned by the model.
+- `save(path: str | os.PathLike) -> None`
+- `load(path: str | os.PathLike) -> WorldModel` (classmethod): round-trips `save` exactly.
+
+## `DreamMarket` (specified only)
+
+`DreamMarket(world_model: WorldModel, temperature: float, params: MarketParams | None = None, seed: int = 0)`.
+
+Same interface and semantics as `TrueMarket` (`reset`, `step`, `obs`, clipping,
+forced final sale, `info` keys, `cost` on `done`), except `dS` and
+`fill_price` come from `world_model.sample(obs, n_shares, temperature)`. The
+dream market tracks its own `S`, `x`, `k` and computes `obs` exactly as `TrueMarket` does.
+
+## `Controller` (specified only)
+
+- `Controller.from_params(theta: np.ndarray) -> Controller` (classmethod): build from a flat
+  float64 parameter vector (the CMA-ES search space). `Controller.n_params` gives its length.
+- `act(obs: np.ndarray) -> float`: shares to sell this step (market clips to `[0, x_left]`).
+- v1 uses only `obs[0]` (`t_left_frac`) and `obs[1]` (`x_left_frac`); `last_return` is ignored.
+
+## `evaluate` (specified only)
+
+`evaluate(policy, market_factory, n_paths: int) -> dict`
+
+- `policy`: any object with `act(obs) -> float` (e.g. a `Controller`, or a static-schedule wrapper).
+- `market_factory`: zero-argument callable returning a fresh, seeded Market
+  (`TrueMarket` or `DreamMarket`). `evaluate` calls it once and runs `n_paths`
+  episodes on it via `reset()`, so results are reproducible from the factory's seed.
+- Returns `{"mean": float, "var": float, "objective": float}` over the `n_paths`
+  episode costs, with `var` the sample variance (`ddof=1`) and
+  `objective = mean + lam * var`, where `lam` is the market's `params.lam`.
