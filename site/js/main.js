@@ -761,17 +761,10 @@
       $("steps6").hidden = !wob;
       if (wob) {
         var calm = wob.rows.reduce(function (a, r) { return r.dial < a.dial ? r : a; });
-        var big = calm.max_trade_pct;
-        if (big === undefined && calm.holdings) big = Math.max.apply(null, calm.holdings.slice(1).map(function (v, j) { return 100 * (calm.holdings[j] - v) / P.X; }));
         $("steps6").querySelector("h3").textContent = "Why the wobble dial " + calm.dial + " trader did so badly";
         $("step6a").innerHTML = "The dream made holding shares look safe, so it sold late" +
           (calm.holdings ? ": halfway through the day it still held " + pct(calm.holdings[half] / P.X, 0) + " of its shares, against " + pct(perfect[half] / P.X, 0) + " for the perfect plan." : ".");
-        var more = "";
-        if (big !== undefined && big > maxTried) {
-          more = ": its biggest sale was " + fmt(big, 1) + "% of the shares, past the " + triedTxt + "% the apprentice ever tried. So the dream promised " + money(calm.dream) + ", less than even the perfect plan pays (" +
-            money(RR.optimum) + "), and the real market charged " + money(calm.real);
-        }
-        $("step6b").innerHTML = "Selling late took it into situations the apprentice never saw, where the dream invented bargains" + more + tail67 + ".";
+        $("step6b").innerHTML = "Selling late took the trader into situations the apprentice had never seen, like holding most shares late in the day. There, the dream imagined the price drifting upward on its own, so holding on looked profitable. The real price has no such drift.";
       }
     })();
 
