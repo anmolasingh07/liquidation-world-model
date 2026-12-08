@@ -27,17 +27,18 @@ SCHEMA = {
 
 
 class RandomPolicy:
-    """Sells a U(0, 1) fraction of the remaining shares each step, capped at `max_frac * X`."""
+    """Sells `U(0, 2 * x_left / steps_left)` shares each step (TWAP pace on average), capped at `max_frac * X`."""
 
-    def __init__(self, params: MarketParams | None = None, seed: int = 0, max_frac: float = 0.05):
+    def __init__(self, params: MarketParams | None = None, seed: int = 0, max_frac: float = 0.10):
         self.params = params if params is not None else MarketParams()
         self.max_frac = max_frac
         self.rng = np.random.default_rng(seed)
 
     def act(self, obs: np.ndarray) -> float:
-        X = self.params.X
-        x_left = obs[1] * X
-        return float(min(self.rng.uniform() * x_left, self.max_frac * X))
+        p = self.params
+        steps_left = max(round(obs[0] * p.N), 1)
+        x_left = obs[1] * p.X
+        return float(min(self.rng.uniform(0.0, 2.0 * x_left / steps_left), self.max_frac * p.X))
 
 
 def rollout(policy, market, n: int, source: str, start_id: int = 0) -> pd.DataFrame:

@@ -61,19 +61,28 @@ def test_random_policy_caps(buffer):
     df = pd.read_parquet(buffer)
     voluntary = df[~df["done"]]
     assert (voluntary["n_shares"] >= 0).all()
-    assert (voluntary["n_shares"] <= 0.05 * p.X + 1e-9).all()
-    assert (voluntary["n_shares"] <= voluntary["x_left_frac"] * p.X + 1e-9).all()
+    assert (voluntary["n_shares"] <= 0.10 * p.X + 1e-9).all()
+    steps_left = voluntary["t_left_frac"] * p.N
+    assert (voluntary["n_shares"] <= 2 * voluntary["x_left_frac"] * p.X / steps_left + 1e-9).all()
     # the cap actually binds sometimes, otherwise the test is vacuous
-    assert (np.isclose(voluntary["n_shares"], 0.05 * p.X)).any()
+    assert (np.isclose(voluntary["n_shares"], 0.10 * p.X)).any()
 
 
 def test_random_policy_act():
     p = MarketParams()
     pol = RandomPolicy(p, seed=3)
-    for x_frac in [1.0, 0.5, 0.06, 0.01, 0.0]:
-        for _ in range(200):
-            a = pol.act(np.array([0.5, x_frac, 0.0]))
-            assert 0.0 <= a <= min(0.05 * p.X, x_frac * p.X)
+    for t_frac in [1.0, 0.5, 0.1, 0.05]:
+        steps_left = t_frac * p.N
+        for x_frac in [1.0, 0.5, 0.06, 0.01, 0.0]:
+            acts = [pol.act(np.array([t_frac, x_frac, 0.0])) for _ in range(200)]
+            assert all(0.0 <= a <= min(0.10 * p.X, 2 * x_frac * p.X / steps_left) for a in acts)
+
+
+def test_random_policy_twap_pace_uncapped():
+    p = MarketParams()
+    pol = RandomPolicy(p, seed=0, max_frac=1.0)
+    acts = [pol.act(np.array([1.0, 1.0, 0.0])) for _ in range(20000)]
+    assert np.mean(acts) == pytest.approx(p.X / p.N, rel=0.02)
 
 
 def test_append_episodes_continues_ids(buffer):
