@@ -185,3 +185,14 @@ def test_dream_market_twap_cost_close_to_almgren_chriss(model, params):
         _, _, done, info = m.step(n)
     assert done
     assert info["cost"] == pytest.approx(ac.expected_cost(params, holdings), rel=0.15)
+
+
+def test_fit_accepts_midday_episodes(params, tmp_path):
+    from collect import main
+    from world_model import _pre_trade_mid
+
+    df = main(n_rows=2000, path=tmp_path / "b.parquet", seed=0)
+    assert (df.groupby("episode_id")["step"].first() > 1).any()
+    S_prev = _pre_trade_mid(df.sort_values(["episode_id", "step"], kind="stable"), params.S0)
+    np.testing.assert_allclose(S_prev, df["fill_price"] + params.eta * df["n_shares"] / params.tau, rtol=1e-12)
+    WorldModel(params, seed=0, epochs=1).fit(df)

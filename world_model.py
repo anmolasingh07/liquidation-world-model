@@ -24,10 +24,13 @@ def _require_S_prev(S_prev) -> np.ndarray:
 
 
 def _pre_trade_mid(df: pd.DataFrame, S0: float) -> np.ndarray:
-    """S_{k-1} for every row, rebuilt per episode as S0 + sum of earlier dS. `df` must be sorted by (episode_id, step)."""
-    pos = df.groupby("episode_id").cumcount().to_numpy() + 1
-    if not np.array_equal(pos, df["step"].to_numpy()):
-        raise ValueError("every episode must contain all steps 1..k in order")
+    """S_{k-1} for every row, rebuilt per episode as S0 + sum of earlier dS. `df` must be sorted by (episode_id, step).
+
+    Episodes may start mid-day (`TrueMarket.reset(x_frac, steps_left)` also starts at S0) but must be contiguous."""
+    steps = df["step"].to_numpy()
+    first = df.groupby("episode_id")["step"].transform("first").to_numpy()
+    if not np.array_equal(steps - first, df.groupby("episode_id").cumcount().to_numpy()):
+        raise ValueError("every episode must contain contiguous steps in order")
     return S0 + df.groupby("episode_id")["dS"].cumsum().to_numpy() - df["dS"].to_numpy()
 
 

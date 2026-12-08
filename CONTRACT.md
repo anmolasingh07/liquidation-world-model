@@ -141,7 +141,8 @@ Learns `p(dS, fill_price | obs, n_shares)` from buffer data. MLP on
 diagonal Gaussian over `(dS, fill_price - S_{k-1})`, trained on Gaussian NLL. The fill head is
 relative to the pre-trade mid `S_{k-1}` because `obs` carries no price level; `fit` rebuilds
 `S_{k-1}` per episode as `params.S0 + sum of earlier dS`, so every episode in the buffer must contain
-steps `1..k` contiguously.
+contiguous steps starting from `S = S0` (true for full-day episodes and for mid-day `TrueMarket.reset(x_frac, steps_left)`
+starts, whose first step is `N - steps_left + 1`).
 
 - `fit(df: pandas.DataFrame) -> WorldModel`: train on rows matching the buffer schema; returns `self`.
 - `sample(obs: np.ndarray, n_shares: float, temperature: float, S_prev: float) -> (dS: float, fill_price: float)`:
