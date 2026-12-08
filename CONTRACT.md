@@ -223,10 +223,23 @@ comparisons between policies use common random numbers.
   `evaluate` raises `ValueError` if `n_paths < 2`.
 - `compare(policies: Mapping[str, Policy], market_factory, n_paths: int) -> dict[str, dict]`:
   `{name: evaluate(policy, market_factory, n_paths)}`.
-- `benchmarks(params: MarketParams | None = None, seed: int = 0, n_paths: int = 10000) -> dict[str, dict]`:
+- `plugin_ac(buffer: pandas.DataFrame, params: MarketParams | None = None) -> dict`: plug-in Almgren-Chriss.
+  It estimates `gamma`, `sigma` and `eta` from buffer rows (columns `episode_id`, `step`, `n_shares`, `dS`, `fill_price`)
+  by OLS through the origin. `S_{k-1}` is rebuilt per episode as `params.S0` plus the earlier `dS`, so every
+  episode must contain steps `1..k` contiguously.
+  - `dS = -gamma * n + sigma * sqrt(tau) * xi`: `gamma` is minus the slope, `sigma` = residual sd (ddof = 1) / `sqrt(tau)`.
+  - `S_{k-1} - fill_price = eta * (n / tau) + e`: `eta` is the slope.
+  - `se` holds the OLS slope SEs, and `se(sigma) = sigma / sqrt(2 * (m - 1))` for `m` rows. In `TrueMarket` the
+    fill is noiseless, so `se(eta)` is at float-rounding level.
+  - `X`, `N`, `tau`, `S0` and `lam` come from `params`. Returns `{"holdings": ac.optimal_holdings(plug-in params),
+    "params": plug-in MarketParams, "estimates": {"gamma", "sigma", "eta"}, "se": {"gamma", "sigma", "eta"}, "n_rows": int}`.
+  - Raises `ValueError` for missing columns, fewer than 3 rows, non-contiguous episodes, or estimates with `eta_tilde <= 0`.
+- `benchmarks(params: MarketParams | None = None, seed: int = 0, n_paths: int = 10000, buffer: pandas.DataFrame | None = None) -> dict[str, dict]`:
   `compare` of `{"twap": StaticSchedule(twap_holdings), "ac": StaticSchedule(optimal_holdings)}`
-  (also available as `benchmark_policies(params)`) on `TrueMarket(params, seed)`. Each entry also has
-  `"analytic"` = `ac.objective` of its schedule.
+  (also available as `benchmark_policies(params)`) plus, when `buffer` is given,
+  `"plugin_ac": StaticSchedule(plugin_ac(buffer, params)["holdings"])`, all on `TrueMarket(params, seed)`, so on the
+  same CRN paths. Each entry also has `"analytic"` = the true-parameter `ac.objective` of its schedule, and
+  `"plugin_ac"` also has the `"estimates"` and `"se"` from `plugin_ac`.
 - `decompose(c_dream, c_real, optimum) -> {"total": float, "world_model": float, "optimiser": float}`.
   Each argument is a float or an `evaluate` dict (its `"objective"` is used).
   `total = c_dream - optimum`, `world_model = c_dream - c_real`, `optimiser = c_real - optimum`,

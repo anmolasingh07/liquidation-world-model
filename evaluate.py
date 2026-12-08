@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from typing import Any, Protocol
 
 import numpy as np
+import pandas as pd
 import torch
 
 import ac
@@ -101,17 +103,77 @@ def compare(
     return {name: evaluate(pol, market_factory, n_paths) for name, pol in policies.items()}
 
 
-def benchmarks(
-    params: MarketParams | None = None, seed: int = 0, n_paths: int = 10_000
-) -> dict[str, dict]:
-    """TWAP and AC optimum evaluated on TrueMarket(params, seed) with common random numbers.
+def _ols_through_origin(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
+    """Slope of y = b x + e, its standard error, and the residual variance (ddof = 1)."""
+    xx = float(x @ x)
+    b = float(x @ y) / xx
+    r = y - b * x
+    s2 = float(r @ r) / (len(x) - 1)
+    return b, float(np.sqrt(s2 / xx)), s2
 
-    "ac" also carries "analytic", the closed-form AC objective (ac.objective).
+
+def plugin_ac(buffer: pd.DataFrame, params: MarketParams | None = None) -> dict:
+    """Plug-in Almgren-Chriss: estimate gamma, sigma and eta from buffer rows by OLS, then solve ac.py.
+
+    S_{k-1} is rebuilt per episode as params.S0 plus the earlier dS, so episodes must hold steps 1..k contiguously.
+    - permanent: dS = -gamma * n + sigma * sqrt(tau) * xi        (gamma: slope; sigma: residual sd / sqrt(tau))
+    - temporary: S_{k-1} - fill = eta * (n / tau) + e            (eta: slope)
+    Standard errors are the OLS slope SEs; se(sigma) = sigma / sqrt(2 * (m - 1)).
+    X, N, tau, S0 and lam come from params. Returns {"holdings", "params" (the plug-in MarketParams),
+    "estimates": {"gamma", "sigma", "eta"}, "se": {"gamma", "sigma", "eta"}, "n_rows"}.
     """
     p = params if params is not None else MarketParams()
-    res = compare(benchmark_policies(p), lambda: TrueMarket(p, seed=seed), n_paths)
+    need = {"episode_id", "step", "n_shares", "dS", "fill_price"}
+    if missing := need - set(buffer.columns):
+        raise ValueError(f"buffer is missing columns {sorted(missing)}")
+    df = buffer.sort_values(["episode_id", "step"], kind="stable")
+    if len(df) < 3:
+        raise ValueError("buffer needs at least 3 rows")
+    g = df.groupby("episode_id", sort=False)
+    if not np.array_equal(df["step"].to_numpy(), g.cumcount().to_numpy() + 1):
+        raise ValueError("every episode must contain steps 1..k contiguously")
+    # Same additions in the same order as TrueMarket (S += dS), so S_{k-1} is rebuilt exactly.
+    S_prev = df["dS"].groupby(df["episode_id"]).shift(1, fill_value=p.S0).groupby(df["episode_id"]).cumsum().to_numpy()
+    n = df["n_shares"].to_numpy(dtype=np.float64)
+    neg_gamma, gamma_se, s2 = _ols_through_origin(n, df["dS"].to_numpy(dtype=np.float64))
+    eta, eta_se, _ = _ols_through_origin(n / p.tau, S_prev - df["fill_price"].to_numpy(dtype=np.float64))
+    sigma = float(np.sqrt(s2 / p.tau))
+    est = {"gamma": -neg_gamma, "sigma": sigma, "eta": eta}
+    try:
+        plug = replace(p, **est)
+    except AssertionError:
+        raise ValueError(f"estimates give eta_tilde = eta - gamma * tau / 2 <= 0: {est}") from None
+    return {
+        "holdings": ac.optimal_holdings(plug),
+        "params": plug,
+        "estimates": est,
+        "se": {"gamma": gamma_se, "sigma": sigma / np.sqrt(2.0 * (len(n) - 1)), "eta": eta_se},
+        "n_rows": len(n),
+    }
+
+
+def benchmarks(
+    params: MarketParams | None = None,
+    seed: int = 0,
+    n_paths: int = 10_000,
+    buffer: pd.DataFrame | None = None,
+) -> dict[str, dict]:
+    """TWAP, AC optimum and (given a buffer) plug-in AC, evaluated on TrueMarket(params, seed) with common random numbers.
+
+    Every entry carries "analytic", the true-parameter ac.objective of its schedule. "plugin_ac" also carries
+    the plugin_ac "estimates" and "se".
+    """
+    p = params if params is not None else MarketParams()
+    policies = benchmark_policies(p)
+    plug = None
+    if buffer is not None:
+        plug = plugin_ac(buffer, p)
+        policies["plugin_ac"] = StaticSchedule(p, plug["holdings"])
+    res = compare(policies, lambda: TrueMarket(p, seed=seed), n_paths)
     res["twap"]["analytic"] = ac.objective(p, ac.twap_holdings(p))
     res["ac"]["analytic"] = ac.objective(p, ac.optimal_holdings(p))
+    if plug is not None:
+        res["plugin_ac"] |= {"analytic": ac.objective(p, plug["holdings"]), "estimates": plug["estimates"], "se": plug["se"]}
     return res
 
 
