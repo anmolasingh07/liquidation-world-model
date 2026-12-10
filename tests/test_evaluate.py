@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+import pandas as pd
 
 import ac
 from collect import RandomPolicy
@@ -278,3 +279,16 @@ def test_true_objective():
     assert true_objective(P, h, "linear", 0.0) == ac.objective(P, h)
     assert true_objective(P, h, "linear", 0.02) == pytest.approx(ac.objective(P, h) + P.lam * 0.02**2 * np.sum(ac.trades(h) ** 2))
     assert true_objective(P, h, "sqrt", SQRT_FILL_NOISE) == ac_sqrt.objective(P, h)
+
+
+def test_plugin_power_rejects_constant_trade_sizes():
+    p = MarketParams()
+    rng = np.random.default_rng(0)
+    m = 50
+    buf = pd.DataFrame({
+        "episode_id": np.arange(m), "step": np.ones(m, dtype=int), "n_shares": np.full(m, 5000.0),
+        "dS": -p.gamma * 5000 + 0.5 * rng.standard_normal(m),
+        "fill_price": p.S0 - 0.1 + 0.02 * rng.standard_normal(m),
+    })
+    with pytest.raises(ValueError, match="varying n_shares"):
+        plugin_power(buf, p)

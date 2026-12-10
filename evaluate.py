@@ -195,6 +195,8 @@ def plugin_power(buffer: pd.DataFrame, params: MarketParams | None = None) -> di
         raise ValueError("plugin_power needs at least 3 rows with n_shares > 0")
     nf, yf = n[m], impact[m]
     n0 = float(np.median(nf))
+    if nf.max() - nf.min() <= 1e-9 * nf.max():
+        raise ValueError("plugin_power needs varying n_shares to identify the exponent p")
     pos = yf > 0
     if pos.sum() >= 2:  # start from the log-log OLS fit
         p0, la = np.polyfit(np.log(nf[pos] / n0), np.log(yf[pos]), 1)

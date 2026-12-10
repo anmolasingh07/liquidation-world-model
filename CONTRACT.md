@@ -321,7 +321,8 @@ comparisons between policies use common random numbers.
   - Plugs into `ac_sqrt.optimise(plug-in params, c, fill_noise, power=p)`. Returns `{"holdings", "params" (MarketParams
     with the plug-in `gamma`, `sigma`), "estimates": {"gamma", "sigma", "c", "p", "fill_noise"}, "se": (same keys),
     "cov_cp", "n_rows", "n_fit"}`.
-  - Raises `ValueError` like `plugin_ac`, for fewer than 3 rows with `n > 0`, or if the optimiser fails.
+  - Raises `ValueError` like `plugin_ac`, for fewer than 3 rows with `n > 0`, for constant `n` (relative spread
+    `<= 1e-9`, `p` not identified), or if the optimiser fails. `benchmarks` propagates it, as it does for `plugin_ac`.
 - `true_objective(params, holdings, impact="linear", fill_noise=0.0, c=SQRT_C) -> float`: exact objective of a static
   schedule in `TrueMarket(params, impact=impact, fill_noise=fill_noise, c=c)`: `ac.objective` for the default market,
   otherwise `ac_sqrt.objective` (linear impact as `power = 1`, `c = eta / tau`).
