@@ -181,7 +181,9 @@ The obs after the step is the next row's obs within the same episode; for a `don
 
 ### `collect.py`
 
-- `RandomPolicy(params=None, seed=0, max_frac=0.10)`: `act(obs)` sells `min(U(0, 2 * x_left / steps_left), max_frac * X)`.
+- `RandomPolicy(params=None, seed=0, max_frac=0.10, sizing="pace")`: `act(obs)` sells
+  `min(U(0, 2 * x_left / steps_left), max_frac * X)` (`sizing="pace"`) or `U(0, min(x_left, max_frac * X))`
+  (`sizing="uniform"`, independent of steps left); other `sizing` raises `ValueError`.
 - `rollout(policy, market, n, source, start_id=0, starts=None, max_steps=None) -> DataFrame`: `n` episodes in the
   buffer schema; `starts`, if given, is a length-`n` sequence of `market.reset` argument tuples. `max_steps`, if
   given, stops recording each episode after that many steps.
@@ -192,19 +194,22 @@ The obs after the step is the next row's obs within the same episode; for a `don
   `last_return = sigma * sqrt(tau) * z / S0`, `z ~ N(0, 1)` (the true one-step return from `S0` without impact),
   full-day starts get 0. Recorded lengths `min(steps_left, max_steps)` sum to exactly `n_rows` (the last episode is
   shortened to fit).
-- `main(n_rows=500_000, path="data/buffer.parquet", seed=0, max_steps=2, impact="linear", fill_noise=0.0, intraday=0.0, max_frac=0.10)` (`python collect.py`): writes
+- `main(n_rows=500_000, path="data/buffer.parquet", seed=0, max_steps=2, impact="linear", fill_noise=0.0, intraday=0.0, max_frac=0.10, sizing="pace")` (`python collect.py`): writes
   `data/buffer.parquet` with exactly `n_rows` `source="random"` rows of `RandomPolicy` on `TrueMarket`, each episode
   started from `random_starts` and recorded for at most `max_steps` steps. The forced final sale only appears
   when an episode reaches step `N` within them. Policy, market and start seeds come from `SeedSequence(seed).generate_state(3)`.
-  `impact` / `fill_noise` / `intraday` select the `TrueMarket`; `max_frac` is the `RandomPolicy` cap.
+  `impact` / `fill_noise` / `intraday` select the `TrueMarket`; `max_frac` / `sizing` set the `RandomPolicy`.
 - `main_sqrt(n_rows=500_000, path="data/buffer_sqrt.parquet", seed=0, max_steps=2, intraday=SQRT_BUFFER_INTRADAY,
-  max_frac=SQRT_BUFFER_MAX_FRAC)` (`python collect.py --sqrt`): `main` in the sqrt market (`impact="sqrt"`,
-  `fill_noise=SQRT_FILL_NOISE`) with `SQRT_BUFFER_INTRADAY = 2.0` and the cap raised to `SQRT_BUFFER_MAX_FRAC = 0.35`
-  of `X`. Same starts and price shocks as `main(seed=seed)`; trades equal `main(seed=seed, max_frac=0.35)`'s.
-- `coverage(df, params=None, bins=20, max_frac=0.10) -> dict`: `rows`, `episodes`, `done_rows`, `cells` (an `(N, bins)`
+  max_frac=SQRT_BUFFER_MAX_FRAC, sizing=SQRT_BUFFER_SIZING)` (`python collect.py --sqrt`): `main` in the sqrt market
+  (`impact="sqrt"`, `fill_noise=SQRT_FILL_NOISE`) with `SQRT_BUFFER_INTRADAY = 2.0`, `SQRT_BUFFER_MAX_FRAC = 0.35` and
+  `SQRT_BUFFER_SIZING = "uniform"`, so trades are `U(0, min(x_left, 0.35 * X))` at every time of day. Same starts and
+  price shocks as `main(seed=seed)`; trades equal `main(seed=seed, max_frac=0.35, sizing="uniform")`'s.
+- `coverage(df, params=None, bins=20, max_frac=0.10, trade_bins=20, big_frac=0.25) -> dict`: `rows`, `episodes`, `done_rows`, `cells` (an `(N, bins)`
   int array of pre-trade rows, row `steps_left - 1 = rint(t_left_frac * N) - 1`, column `floor(x_left_frac * bins)`
   clipped to `bins - 1`), `cell_min`, `cell_median`, `cell_max`, `cells_under_500` and `cap_share` (share of non-done
-  rows executed at `max_frac * X`).
+  rows executed at `max_frac * X`), `trade_cells` (an `(N, trade_bins)` int array over all rows, same row index,
+  column `floor(n_shares / X * trade_bins)` clipped to `trade_bins - 1`) and `big_trade_rows` (`(N,)`, rows with
+  `n_shares / X > big_frac` per steps left; `[N - 1]` is `t_left_frac = 1.0`).
 
 ## `world_model.py` (implemented)
 

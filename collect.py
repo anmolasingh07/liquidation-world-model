@@ -15,6 +15,8 @@ BUFFER_PATH = Path("data/buffer.parquet")
 SQRT_BUFFER_PATH = Path("data/buffer_sqrt.parquet")
 SQRT_BUFFER_INTRADAY = 2.0  # buffer_sqrt volume profile, see market.volume_profile
 SQRT_BUFFER_MAX_FRAC = 0.35  # buffer_sqrt RandomPolicy cap, fraction of X
+SQRT_BUFFER_SIZING = "uniform"  # buffer_sqrt RandomPolicy trade sizes, independent of steps left
+SIZINGS = ("pace", "uniform")
 
 SCHEMA = {
     "episode_id": "int64",
@@ -31,17 +33,23 @@ SCHEMA = {
 
 
 class RandomPolicy:
-    """Sells `U(0, 2 * x_left / steps_left)` shares each step (TWAP pace on average), capped at `max_frac * X`."""
+    """`sizing="pace"` (default) sells `U(0, 2 * x_left / steps_left)` shares each step (TWAP pace on average), capped
+    at `max_frac * X`. `sizing="uniform"` sells `U(0, min(x_left, max_frac * X))`, independent of steps left."""
 
-    def __init__(self, params: MarketParams | None = None, seed: int = 0, max_frac: float = 0.10):
+    def __init__(self, params: MarketParams | None = None, seed: int = 0, max_frac: float = 0.10, sizing: str = "pace"):
+        if sizing not in SIZINGS:
+            raise ValueError(f"sizing must be one of {SIZINGS}, got {sizing!r}")
         self.params = params if params is not None else MarketParams()
         self.max_frac = max_frac
+        self.sizing = sizing
         self.rng = np.random.default_rng(seed)
 
     def act(self, obs: np.ndarray) -> float:
         p = self.params
-        steps_left = max(round(obs[0] * p.N), 1)
         x_left = obs[1] * p.X
+        if self.sizing == "uniform":
+            return float(self.rng.uniform(0.0, min(x_left, self.max_frac * p.X)))
+        steps_left = max(round(obs[0] * p.N), 1)
         return float(min(self.rng.uniform(0.0, 2.0 * x_left / steps_left), self.max_frac * p.X))
 
 
@@ -138,15 +146,16 @@ def main(
     fill_noise: float = 0.0,
     intraday: float = 0.0,
     max_frac: float = 0.10,
+    sizing: str = "pace",
 ) -> pd.DataFrame:
     """Write a fresh buffer of exactly `n_rows` random-policy rows, replacing any existing one. Each episode starts
     from `random_starts` (inventory fraction in (0, 1], steps left in [1, N]) and records at most `max_steps` steps;
     the forced sale only happens if the episode reaches the last step within them. `impact`, `fill_noise` and
-    `intraday` select the TrueMarket (defaults: the linear market); `max_frac` is the RandomPolicy trade cap."""
+    `intraday` select the TrueMarket (defaults: the linear market); `max_frac` / `sizing` set the RandomPolicy."""
     params = MarketParams()
     policy_seed, market_seed, start_seed = (int(s) for s in np.random.SeedSequence(seed).generate_state(3))
     starts = random_starts(n_rows, params, start_seed, max_steps=max_steps)
-    policy = RandomPolicy(params, seed=policy_seed, max_frac=max_frac)
+    policy = RandomPolicy(params, seed=policy_seed, max_frac=max_frac, sizing=sizing)
     market = TrueMarket(params, seed=market_seed, impact=impact, fill_noise=fill_noise, intraday=intraday)
     df = rollout(policy, market, len(starts), "random", starts=starts, max_steps=max_steps)
     _write(df, Path(path))
@@ -160,17 +169,25 @@ def main_sqrt(
     max_steps: int = 2,
     intraday: float = SQRT_BUFFER_INTRADAY,
     max_frac: float = SQRT_BUFFER_MAX_FRAC,
+    sizing: str = SQRT_BUFFER_SIZING,
 ) -> pd.DataFrame:
     """`main` in the square-root market (`impact="sqrt"`, `fill_noise=SQRT_FILL_NOISE`) with an intraday volume profile
-    and a raised trade cap (defaults intraday = 2, 35% of X), written to data/buffer_sqrt.parquet."""
-    return main(n_rows, path, seed, max_steps, impact="sqrt", fill_noise=SQRT_FILL_NOISE, intraday=intraday, max_frac=max_frac)
+    and trade sizes `U(0, min(x_left, 0.35 * X))` at every step (defaults intraday = 2, 35% of X, uniform sizing),
+    written to data/buffer_sqrt.parquet."""
+    return main(n_rows, path, seed, max_steps, impact="sqrt", fill_noise=SQRT_FILL_NOISE, intraday=intraday,
+                max_frac=max_frac, sizing=sizing)
 
 
-def coverage(df: pd.DataFrame, params: MarketParams | None = None, bins: int = 20, max_frac: float = 0.10) -> dict:
+def coverage(
+    df: pd.DataFrame, params: MarketParams | None = None, bins: int = 20, max_frac: float = 0.10,
+    trade_bins: int = 20, big_frac: float = 0.25,
+) -> dict:
     """Coverage of a buffer: rows, episodes, done rows, and pre-trade rows per cell of the N x bins grid
     (steps left = rint(t_left_frac * N) in 1..N, x_left_frac bin floor(x_left_frac * bins) clipped to bins - 1) as an
     (N, bins) array `cells[steps_left - 1, x_bin]` with its min/median/max, plus the share of non-done steps
-    executed at the `max_frac * X` cap."""
+    executed at the `max_frac * X` cap. Also the trade-size histogram `trade_cells[steps_left - 1, n_bin]` (all rows,
+    n_bin = floor(n_shares / X * trade_bins) clipped to trade_bins - 1) and `big_trade_rows[steps_left - 1]`, the rows
+    with n_shares / X > big_frac."""
     p = params if params is not None else MarketParams()
     t = np.rint(df["t_left_frac"].to_numpy() * p.N).astype(int) - 1
     x = np.clip(np.floor(df["x_left_frac"].to_numpy() * bins + 1e-9).astype(int), 0, bins - 1)
@@ -178,9 +195,14 @@ def coverage(df: pd.DataFrame, params: MarketParams | None = None, bins: int = 2
     np.add.at(cells, (t, x), 1)
     live = ~df["done"].to_numpy()
     at_cap = np.isclose(df["n_shares"].to_numpy()[live], max_frac * p.X)
+    u = df["n_shares"].to_numpy() / p.X
+    trade_cells = np.zeros((p.N, trade_bins), dtype=np.int64)
+    np.add.at(trade_cells, (t, np.clip(np.floor(u * trade_bins + 1e-9).astype(int), 0, trade_bins - 1)), 1)
+    big_trade_rows = np.bincount(t[u > big_frac], minlength=p.N).astype(np.int64)
     return {"rows": len(df), "episodes": int(df["episode_id"].nunique()), "done_rows": int((~live).sum()),
             "cells": cells, "cell_min": int(cells.min()), "cell_median": float(np.median(cells)), "cell_max": int(cells.max()),
-            "cells_under_500": int((cells < 500).sum()), "cap_share": float(at_cap.mean())}
+            "cells_under_500": int((cells < 500).sum()), "cap_share": float(at_cap.mean()),
+            "trade_cells": trade_cells, "big_trade_rows": big_trade_rows}
 
 
 if __name__ == "__main__":
@@ -194,3 +216,7 @@ if __name__ == "__main__":
           f"{SQRT_BUFFER_PATH if sqrt else BUFFER_PATH}")
     print(f"rows per (t_left, x_left) cell: min {cov['cell_min']}, median {cov['cell_median']:.0f}, max {cov['cell_max']}, "
           f"{cov['cells_under_500']} cells under 500; {cov['cap_share']:.1%} of non-final steps at the {max_frac:.0%} cap")
+    print(f"rows with n/X > 0.25 at t_left_frac = 1.0: {cov['big_trade_rows'][-1]}")
+    print("rows per (steps_left, n/X bin of 0.05), steps_left = 20..1:")
+    print(pd.DataFrame(cov["trade_cells"][::-1], index=range(MarketParams().N, 0, -1),
+                       columns=[f"{0.05 * j:.2f}" for j in range(20)]).to_string())

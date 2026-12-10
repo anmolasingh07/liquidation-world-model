@@ -112,6 +112,18 @@ def test_random_policy_act():
             assert all(0.0 <= a <= min(0.10 * p.X, 2 * x_frac * p.X / steps_left) for a in acts)
 
 
+def test_random_policy_uniform_sizing():
+    p = MarketParams()
+    pol = RandomPolicy(p, seed=0, max_frac=0.35, sizing="uniform")
+    for t_frac in [1.0, 0.5, 0.05]:
+        for x_frac in [1.0, 0.2]:
+            acts = np.array([pol.act(np.array([t_frac, x_frac, 0.0])) for _ in range(20000)])
+            hi = min(x_frac, 0.35) * p.X
+            assert acts.min() >= 0.0 and acts.max() <= hi and acts.mean() == pytest.approx(hi / 2, rel=0.02)
+    with pytest.raises(ValueError):
+        RandomPolicy(p, sizing="twap")
+
+
 def test_random_policy_twap_pace_uncapped():
     p = MarketParams()
     pol = RandomPolicy(p, seed=0, max_frac=1.0)
@@ -180,7 +192,7 @@ def test_failed_write_keeps_old_buffer(buffer, monkeypatch):
 
 
 def test_main_sqrt_same_design_as_main(tmp_path):
-    lin = main(n_rows=2000, path=tmp_path / "lin.parquet", seed=0, max_frac=0.35)
+    lin = main(n_rows=2000, path=tmp_path / "lin.parquet", seed=0, max_frac=0.35, sizing="uniform")
     sq = main_sqrt(n_rows=2000, path=tmp_path / "sqrt.parquet", seed=0)
     pd.testing.assert_frame_equal(sq, pd.read_parquet(tmp_path / "sqrt.parquet").astype(SCHEMA))
     assert len(sq) == 2000 and (sq["source"] == "random").all()
@@ -197,6 +209,8 @@ def test_main_sqrt_same_design_as_main(tmp_path):
                                   main(n_rows=2000, path=tmp_path / "e.parquet", seed=0, intraday=0.0, max_frac=0.10))
     cov = coverage(sq, max_frac=0.35)
     assert cov["cap_share"] == pytest.approx(np.isclose(live, 0.35 * MarketParams().X).mean())
+    # uniform sizing: large trades at the open too
+    assert cov["big_trade_rows"][-1] > 0
 
 
 def test_coverage_counts(tmp_path):
@@ -208,3 +222,8 @@ def test_coverage_counts(tmp_path):
     full = df[df["t_left_frac"] == 1.0]
     assert cov["cells"][p.N - 1].sum() == len(full)
     assert 0.0 <= cov["cap_share"] <= 1.0
+    assert cov["trade_cells"].shape == (p.N, 20) and (cov["trade_cells"].sum(axis=1) == cov["cells"].sum(axis=1)).all()
+    u = df["n_shares"] / p.X
+    assert cov["big_trade_rows"][p.N - 1] == int(((df["t_left_frac"] == 1.0) & (u > 0.25)).sum())
+    assert cov["big_trade_rows"].sum() == int((u > 0.25).sum())
+    assert cov["trade_cells"][:, 0].sum() == int((u < 0.05).sum())
