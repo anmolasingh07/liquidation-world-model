@@ -5,8 +5,8 @@ import pytest
 
 from collect import RandomPolicy, rollout as collect_rollout
 from controller import Controller, ControllerBatch
-from evaluate import batch_rollout, episode_costs, rollout
-from market import BatchTrueMarket, MarketParams, TrueMarket
+from evaluate import StaticSchedule, batch_rollout, episode_costs, rollout
+from market import SQRT_FILL_NOISE, BatchTrueMarket, MarketParams, TrueMarket
 from train import train
 from world_model import BatchDreamMarket, DreamMarket, Ensemble, WorldModel
 
@@ -114,3 +114,16 @@ def test_epistemic_mode_uses_one_member_per_episode_and_learned_variance(ens):
     np.testing.assert_allclose([info["dS"], fill], expected, rtol=1e-12)
     with pytest.raises(ValueError):
         DreamMarket(ens.members[0], 1.0, mode="epistemic")
+
+
+def test_batch_sqrt_market_matches_true_market_exactly(thetas):
+    kw = {"impact": "sqrt", "fill_noise": SQRT_FILL_NOISE}
+    batch = TrueMarket(P, seed=7, **kw).batch(C, R)
+    assert (batch.impact, batch.fill_noise) == ("sqrt", SQRT_FILL_NOISE)
+    costs = batch_rollout(ControllerBatch(thetas, R, X=P.X), batch)[1]
+    np.testing.assert_allclose(costs, unbatched_costs(thetas, lambda: TrueMarket(P, seed=7, **kw)), rtol=RTOL)
+    h = np.linspace(P.X, 0.0, P.N + 1)
+    pol = StaticSchedule(P, h)
+    b = BatchTrueMarket(P, seed=9, n_rollouts=5, **kw)
+    _, cb = batch_rollout(type("B", (), {"act": lambda s, o: np.array([pol.act(r) for r in o])})(), b)
+    np.testing.assert_array_equal(cb, episode_costs(pol, lambda: TrueMarket(P, seed=9, **kw), 5))

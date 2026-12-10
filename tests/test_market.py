@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from market import MarketParams, TrueMarket
+from market import SQRT_C, SQRT_FILL_NOISE, MarketParams, TrueMarket, fill_noise_rng, sqrt_market
 
 
 def test_reset_obs():
@@ -120,3 +120,56 @@ def test_reset_last_return():
     np.testing.assert_array_equal(m.reset(0.5, 7, last_return=0.003), [7 / p.N, 0.5, 0.003])
     _, _, _, info = m.step(1000.0)
     np.testing.assert_array_equal(m.reset(), [1.0, 1.0, 0.0])
+
+
+def test_default_arguments_are_the_linear_market():
+    p = MarketParams()
+    a, b = TrueMarket(p, seed=5), TrueMarket(p, seed=5, impact="linear", fill_noise=0.0)
+    assert a.impact == "linear" and a.fill_noise == 0.0 and a.fill_rng is None
+    for _ in range(2):
+        a.reset(), b.reset()
+        for _ in range(p.N):
+            ra, rb = a.step(4000.0), b.step(4000.0)
+            assert ra[1] == rb[1] and ra[3]["dS"] == rb[3]["dS"]
+        assert ra[3]["cost"] == rb[3]["cost"]
+
+
+def test_sqrt_impact_deterministic_dynamics():
+    p = MarketParams(sigma=0.0)
+    m = TrueMarket(p, seed=0, impact="sqrt")
+    S, proceeds = p.S0, 0.0
+    for k in range(p.N):
+        n = 5000.0
+        _, fill, done, info = m.step(n)
+        assert fill == pytest.approx(S - SQRT_C * np.sqrt(n))
+        assert info["dS"] == pytest.approx(-p.gamma * n)
+        S += info["dS"]
+        proceeds += n * fill
+    assert done and info["cost"] == pytest.approx(p.X * p.S0 - proceeds)
+    assert SQRT_C * np.sqrt(5000.0) == pytest.approx(p.eta * 5000.0)  # sqrt and linear agree at TWAP pace
+
+
+def test_fill_noise_has_its_own_stream():
+    p = MarketParams()
+    quiet = TrueMarket(p, seed=2, impact="sqrt")
+    noisy = TrueMarket(p, seed=2, impact="sqrt", fill_noise=SQRT_FILL_NOISE)
+    eps = fill_noise_rng(2).standard_normal(2 * p.N)
+    i = 0
+    for _ in range(2):
+        quiet.reset(), noisy.reset()
+        for _ in range(p.N):
+            rq, rn = quiet.step(3000.0), noisy.step(3000.0)
+            assert rq[3]["dS"] == rn[3]["dS"]  # price shocks unchanged by fill noise
+            assert rn[1] - rq[1] == pytest.approx(SQRT_FILL_NOISE * eps[i], abs=1e-12)
+            i += 1
+
+
+def test_sqrt_market_helper_and_validation():
+    m = sqrt_market(seed=4)
+    assert (m.impact, m.fill_noise, m.c, m.seed) == ("sqrt", SQRT_FILL_NOISE, SQRT_C, 4)
+    with pytest.raises(ValueError):
+        TrueMarket(impact="cubic")
+    with pytest.raises(ValueError):
+        TrueMarket(impact="sqrt", fill_noise=-0.1)
+    with pytest.raises(ValueError):
+        TrueMarket(impact="sqrt", c=0.0)

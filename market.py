@@ -6,6 +6,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
+SQRT_C = 0.10 / np.sqrt(5000.0)  # sqrt-market temporary impact: c * sqrt(n) = $0.10/share at n = 5000 (TWAP pace)
+SQRT_FILL_NOISE = 0.02  # sqrt-market fill noise sigma_f, $/share
+IMPACTS = ("linear", "sqrt")
+
 
 @dataclass(frozen=True)
 class MarketParams:
@@ -30,13 +34,39 @@ class MarketParams:
         return self.N * self.tau
 
 
-class TrueMarket:
-    """S_k = S_{k-1} + sigma*sqrt(tau)*xi_k - tau*gamma*v_k,  fill_k = S_{k-1} - eta*v_k,  v_k = n_k/tau."""
+def _check_impact(impact: str, c: float, fill_noise: float) -> None:
+    if impact not in IMPACTS:
+        raise ValueError(f"impact must be one of {IMPACTS}, got {impact!r}")
+    if not c > 0 or not fill_noise >= 0:
+        raise ValueError(f"need c > 0 and fill_noise >= 0, got c={c}, fill_noise={fill_noise}")
 
-    def __init__(self, params: MarketParams | None = None, seed: int = 0):
+
+def fill_noise_rng(seed: int) -> np.random.Generator:
+    """The fill-noise stream, independent of the price-shock stream `default_rng(seed)`."""
+    return np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1,)))
+
+
+class TrueMarket:
+    """S_k = S_{k-1} + sigma*sqrt(tau)*xi_k - tau*gamma*v_k,  fill_k = S_{k-1} - eta*v_k,  v_k = n_k/tau.
+
+    `impact="sqrt"` replaces the temporary impact with `c * sqrt(n_k)`; `fill_noise = sigma_f > 0` adds
+    `sigma_f * eps_k` to every fill, `eps_k ~ N(0, 1)` from `fill_noise_rng(seed)` (one draw per step).
+    """
+
+    def __init__(
+        self,
+        params: MarketParams | None = None,
+        seed: int = 0,
+        impact: str = "linear",
+        fill_noise: float = 0.0,
+        c: float = SQRT_C,
+    ):
+        _check_impact(impact, c, fill_noise)
         self.params = params if params is not None else MarketParams()
         self.seed = seed
+        self.impact, self.fill_noise, self.c = impact, float(fill_noise), float(c)
         self.rng = np.random.default_rng(seed)
+        self.fill_rng = fill_noise_rng(seed) if self.fill_noise > 0 else None
         self.reset()
 
     def reset(self, x_frac: float = 1.0, steps_left: int | None = None, last_return: float = 0.0) -> np.ndarray:
@@ -69,7 +99,12 @@ class TrueMarket:
         n = self.x if done else float(np.clip(n_shares, 0.0, self.x))
         v = n / p.tau
         S_prev = self.S
-        fill_price = S_prev - p.eta * v
+        if self.impact == "linear":
+            fill_price = S_prev - p.eta * v
+        else:
+            fill_price = S_prev - self.c * np.sqrt(n)
+        if self.fill_rng is not None:
+            fill_price += self.fill_noise * self.fill_rng.standard_normal()
         dS = p.sigma * np.sqrt(p.tau) * self.rng.standard_normal() - p.tau * p.gamma * v
         self.S = S_prev + dS
         self.x -= n
@@ -82,7 +117,7 @@ class TrueMarket:
 
     def batch(self, n_copies: int, n_rollouts: int) -> BatchTrueMarket:
         """`n_copies` fresh copies of this market (as constructed), each running `n_rollouts` episodes, stepped together."""
-        return BatchTrueMarket(self.params, self.seed, n_rollouts, n_copies)
+        return BatchTrueMarket(self.params, self.seed, n_rollouts, n_copies, self.impact, self.fill_noise, self.c)
 
 
 class BatchTrueMarket:
@@ -94,13 +129,27 @@ class BatchTrueMarket:
     `info` arrays of shape `(B,)` (and `cost` when done).
     """
 
-    def __init__(self, params: MarketParams | None = None, seed: int = 0, n_rollouts: int = 1, n_copies: int = 1):
+    def __init__(
+        self,
+        params: MarketParams | None = None,
+        seed: int = 0,
+        n_rollouts: int = 1,
+        n_copies: int = 1,
+        impact: str = "linear",
+        fill_noise: float = 0.0,
+        c: float = SQRT_C,
+    ):
+        _check_impact(impact, c, fill_noise)
         self.params = params if params is not None else MarketParams()
         self.seed = seed
+        self.impact, self.fill_noise, self.c = impact, float(fill_noise), float(c)
         self.n_rollouts, self.n_copies = n_rollouts, n_copies
         self.B = n_rollouts * n_copies
         # One TrueMarket draws N shocks per episode in order, so episode e uses draws e*N .. e*N + N - 1.
         self.xi = np.tile(np.random.default_rng(seed).standard_normal((n_rollouts, self.params.N)), (n_copies, 1))
+        self.eps = None
+        if self.fill_noise > 0:
+            self.eps = np.tile(fill_noise_rng(seed).standard_normal((n_rollouts, self.params.N)), (n_copies, 1))
         self.reset()
 
     def reset(self) -> np.ndarray:
@@ -125,7 +174,12 @@ class BatchTrueMarket:
         n = self.x.copy() if done else np.clip(np.asarray(n_shares, dtype=np.float64), 0.0, self.x)
         v = n / p.tau
         S_prev = self.S
-        fill_price = S_prev - p.eta * v
+        if self.impact == "linear":
+            fill_price = S_prev - p.eta * v
+        else:
+            fill_price = S_prev - self.c * np.sqrt(n)
+        if self.eps is not None:
+            fill_price = fill_price + self.fill_noise * self.eps[:, self.k - 1]
         dS = p.sigma * np.sqrt(p.tau) * self.xi[:, self.k - 1] - p.tau * p.gamma * v
         self.S = S_prev + dS
         self.x = self.x - n
@@ -135,3 +189,8 @@ class BatchTrueMarket:
         if done:
             info["cost"] = p.X * p.S0 - self.proceeds
         return self._obs(), fill_price, done, info
+
+
+def sqrt_market(params: MarketParams | None = None, seed: int = 0) -> TrueMarket:
+    """The square-root market: `TrueMarket(params, seed, impact="sqrt", fill_noise=SQRT_FILL_NOISE, c=SQRT_C)`."""
+    return TrueMarket(params, seed, impact="sqrt", fill_noise=SQRT_FILL_NOISE, c=SQRT_C)

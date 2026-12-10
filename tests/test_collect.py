@@ -6,8 +6,8 @@ import pytest
 
 import collect
 
-from collect import SCHEMA, RandomPolicy, append_episodes, main, random_starts, rollout
-from market import MarketParams, TrueMarket
+from collect import SCHEMA, RandomPolicy, append_episodes, coverage, main, main_sqrt, random_starts, rollout
+from market import SQRT_C, SQRT_FILL_NOISE, MarketParams, TrueMarket, fill_noise_rng
 
 ARROW_TYPES = {
     "episode_id": pa.int64(),
@@ -159,7 +159,7 @@ def test_rollout_matches_market():
 def test_main_uses_distinct_policy_and_market_seeds(tmp_path, monkeypatch):
     seeds = {}
     monkeypatch.setattr(collect, "RandomPolicy", lambda p, seed: seeds.setdefault("policy", seed) and RandomPolicy(p, seed))
-    monkeypatch.setattr(collect, "TrueMarket", lambda p, seed: seeds.setdefault("market", seed) and TrueMarket(p, seed))
+    monkeypatch.setattr(collect, "TrueMarket", lambda p, seed, **kw: seeds.setdefault("market", seed) and TrueMarket(p, seed, **kw))
     main(n_rows=20, path=tmp_path / "b.parquet", seed=0)
     assert seeds["policy"] != seeds["market"]
 
@@ -177,3 +177,27 @@ def test_failed_write_keeps_old_buffer(buffer, monkeypatch):
         append_episodes(RandomPolicy(seed=1), 3, "random", buffer)
     monkeypatch.undo()
     pd.testing.assert_frame_equal(pd.read_parquet(buffer), before)
+
+
+def test_main_sqrt_same_design_as_main(tmp_path):
+    lin = main(n_rows=2000, path=tmp_path / "lin.parquet", seed=0)
+    sq = main_sqrt(n_rows=2000, path=tmp_path / "sqrt.parquet", seed=0)
+    pd.testing.assert_frame_equal(sq, pd.read_parquet(tmp_path / "sqrt.parquet").astype(SCHEMA))
+    assert len(sq) == 2000 and (sq["source"] == "random").all()
+    # same seeds: same starts, trades and price shocks; only the fills differ
+    pd.testing.assert_frame_equal(sq.drop(columns="fill_price"), lin.drop(columns="fill_price"))
+    S_prev = sq["dS"].groupby(sq["episode_id"]).shift(1, fill_value=100.0).groupby(sq["episode_id"]).cumsum()
+    noise = (sq["fill_price"] - (S_prev - SQRT_C * np.sqrt(sq["n_shares"]))) / SQRT_FILL_NOISE
+    assert abs(noise.mean()) < 4 / np.sqrt(len(sq)) and noise.std() == pytest.approx(1.0, abs=0.08)
+    assert sq.loc[~sq["done"], "n_shares"].max() <= 0.10 * MarketParams().X + 1e-9
+
+
+def test_coverage_counts(tmp_path):
+    df = main(n_rows=3000, path=tmp_path / "b.parquet", seed=0)
+    cov = coverage(df)
+    p = MarketParams()
+    assert cov["rows"] == 3000 and cov["cells"].shape == (p.N, 20) and cov["cells"].sum() == 3000
+    assert cov["episodes"] == df["episode_id"].nunique() and cov["done_rows"] == int(df["done"].sum())
+    full = df[df["t_left_frac"] == 1.0]
+    assert cov["cells"][p.N - 1].sum() == len(full)
+    assert 0.0 <= cov["cap_share"] <= 1.0
