@@ -134,8 +134,9 @@ Defaults `c=SQRT_C`, `fill_noise=SQRT_FILL_NOISE`, `power=0.5`, i.e. `sqrt_marke
   `Var[IS] = sigma^2 * tau * sum_{k=1..N} x_k^2 + fill_noise^2 * sum_k n_k^2`.
 - `objective(params, holdings, c=SQRT_C, fill_noise=SQRT_FILL_NOISE, power=0.5) -> float`: `E + lam * Var`.
 - `optimise(params, c=SQRT_C, fill_noise=SQRT_FILL_NOISE, power=0.5, x0=None) -> dict`: minimises `objective` over
-  static schedules with scipy SLSQP and an analytic gradient, on `u = n / X` with `0 <= u_k <= 1`, `sum u_k = 1`,
-  from `x0` (default `ac.optimal_holdings(params)`). Deterministic. Returns
+  static schedules with scipy SLSQP and an analytic gradient, on `u = n / X` with `0 <= u_k <= 1`, `sum u_k = 1`.
+  The objective is nonconvex for `power < 1`, so it multi-starts from `x0` (default `ac.optimal_holdings(params)`),
+  TWAP, geometric `u_k ~ r^k` (`r = 0.8, 0.5`) and the immediate sale, and returns the best successful run. Deterministic. Returns
   `{"holdings", "objective", "success", "nit", "message"}`.
 - `optimal_holdings(params, c=SQRT_C, fill_noise=SQRT_FILL_NOISE, power=0.5) -> np.ndarray`: `optimise(...)["holdings"]`;
   `RuntimeError` if SLSQP fails.

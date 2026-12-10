@@ -120,3 +120,12 @@ def test_optimum_independent_of_start_and_deterministic():
 def test_power_one_recovers_almgren_chriss():
     h = ac_sqrt.optimal_holdings(P, c=P.eta / P.tau, fill_noise=0.0, power=1.0)
     np.testing.assert_allclose(h, ac.optimal_holdings(P), atol=1e-6 * P.X)
+
+
+def test_optimise_escapes_twap_stationary_point_in_nonconvex_case():
+    p = MarketParams(gamma=2e-5, lam=0.0)
+    out = ac_sqrt.optimise(p)
+    sale = np.r_[p.X, np.zeros(p.N)]
+    assert out["success"]
+    assert out["objective"] <= ac_sqrt.objective(p, sale) * (1 + 1e-9)
+    assert out["objective"] < ac_sqrt.objective(p, ac.twap_holdings(p))
