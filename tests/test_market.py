@@ -182,8 +182,11 @@ def test_volume_profile():
     raw = 1 + 2.0 * ((k - 10.5) / 9.5) ** 2
     np.testing.assert_allclose(v, raw / raw.mean(), rtol=1e-15)
     assert v.mean() == pytest.approx(1.0) and np.allclose(v, v[::-1]) and v[0] > 1 > v[9]
-    with pytest.raises(ValueError):
-        TrueMarket(intraday=-1.0)
+    for bad in (-1.0, np.inf, np.nan):
+        with pytest.raises(ValueError):
+            TrueMarket(intraday=bad)
+        with pytest.raises(ValueError):
+            volume_profile(20, bad)
 
 
 def test_intraday_zero_is_unchanged():

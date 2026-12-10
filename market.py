@@ -39,13 +39,15 @@ def _check_impact(impact: str, c: float, fill_noise: float, intraday: float = 0.
         raise ValueError(f"impact must be one of {IMPACTS}, got {impact!r}")
     if not c > 0 or not fill_noise >= 0:
         raise ValueError(f"need c > 0 and fill_noise >= 0, got c={c}, fill_noise={fill_noise}")
-    if not intraday > -1:
-        raise ValueError(f"need intraday > -1 (positive volume at the open and close), got {intraday}")
+    if not -1 < intraday < np.inf:
+        raise ValueError(f"need finite intraday > -1 (positive volume at the open and close), got {intraday}")
 
 
 def volume_profile(N: int, intraday: float = 0.0) -> np.ndarray:
     """Intraday volume V_1..V_N, proportional to 1 + intraday * ((k - (N + 1) / 2) / ((N - 1) / 2))^2 (a U shape
     for intraday > 0), normalised to mean 1. intraday = 0 gives all ones."""
+    if not -1 < intraday < np.inf:
+        raise ValueError(f"need finite intraday > -1 (positive volume at the open and close), got {intraday}")
     k = np.arange(1, N + 1, dtype=np.float64)
     z = (k - (N + 1) / 2) / ((N - 1) / 2) if N > 1 else np.zeros(1)
     v = 1.0 + intraday * z**2
