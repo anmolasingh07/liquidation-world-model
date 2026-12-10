@@ -2,7 +2,7 @@
 name = "liquidation-world-model"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["numpy", "torch", "cma", "pandas", "pyarrow", "matplotlib"]
+dependencies = ["numpy", "scipy", "torch", "cma", "pandas", "pyarrow", "matplotlib"]
 
 [project.optional-dependencies]
 dev = ["pytest"]

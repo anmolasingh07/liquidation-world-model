@@ -9,9 +9,10 @@ import numpy as np
 import pandas as pd
 import torch
 
-from market import MarketParams, TrueMarket
+from market import SQRT_FILL_NOISE, MarketParams, TrueMarket
 
 BUFFER_PATH = Path("data/buffer.parquet")
+SQRT_BUFFER_PATH = Path("data/buffer_sqrt.parquet")
 
 SCHEMA = {
     "episode_id": "int64",
@@ -126,20 +127,57 @@ def random_starts(n_rows: int, params: MarketParams, seed: int, max_steps: int |
     return starts
 
 
-def main(n_rows: int = 500_000, path: str | os.PathLike = BUFFER_PATH, seed: int = 0, max_steps: int = 2) -> pd.DataFrame:
+def main(
+    n_rows: int = 500_000,
+    path: str | os.PathLike = BUFFER_PATH,
+    seed: int = 0,
+    max_steps: int = 2,
+    impact: str = "linear",
+    fill_noise: float = 0.0,
+) -> pd.DataFrame:
     """Write a fresh buffer of exactly `n_rows` random-policy rows, replacing any existing one. Each episode starts
     from `random_starts` (inventory fraction in (0, 1], steps left in [1, N]) and records at most `max_steps` steps;
-    the forced sale only happens if the episode reaches the last step within them."""
+    the forced sale only happens if the episode reaches the last step within them. `impact` and `fill_noise` select
+    the TrueMarket (defaults: the linear market)."""
     params = MarketParams()
     policy_seed, market_seed, start_seed = (int(s) for s in np.random.SeedSequence(seed).generate_state(3))
     starts = random_starts(n_rows, params, start_seed, max_steps=max_steps)
     policy = RandomPolicy(params, seed=policy_seed)
-    market = TrueMarket(params, seed=market_seed)
+    market = TrueMarket(params, seed=market_seed, impact=impact, fill_noise=fill_noise)
     df = rollout(policy, market, len(starts), "random", starts=starts, max_steps=max_steps)
     _write(df, Path(path))
     return df
 
 
+def main_sqrt(n_rows: int = 500_000, path: str | os.PathLike = SQRT_BUFFER_PATH, seed: int = 0, max_steps: int = 2) -> pd.DataFrame:
+    """`main` in the square-root market (`impact="sqrt"`, `fill_noise=SQRT_FILL_NOISE`), written to data/buffer_sqrt.parquet."""
+    return main(n_rows, path, seed, max_steps, impact="sqrt", fill_noise=SQRT_FILL_NOISE)
+
+
+def coverage(df: pd.DataFrame, params: MarketParams | None = None, bins: int = 20, max_frac: float = 0.10) -> dict:
+    """Coverage of a buffer: rows, episodes, done rows, and pre-trade rows per cell of the N x bins grid
+    (steps left = rint(t_left_frac * N) in 1..N, x_left_frac bin floor(x_left_frac * bins) clipped to bins - 1) as an
+    (N, bins) array `cells[steps_left - 1, x_bin]` with its min/median/max, plus the share of non-done steps
+    executed at the `max_frac * X` cap."""
+    p = params if params is not None else MarketParams()
+    t = np.rint(df["t_left_frac"].to_numpy() * p.N).astype(int) - 1
+    x = np.clip(np.floor(df["x_left_frac"].to_numpy() * bins + 1e-9).astype(int), 0, bins - 1)
+    cells = np.zeros((p.N, bins), dtype=np.int64)
+    np.add.at(cells, (t, x), 1)
+    live = ~df["done"].to_numpy()
+    at_cap = np.isclose(df["n_shares"].to_numpy()[live], max_frac * p.X)
+    return {"rows": len(df), "episodes": int(df["episode_id"].nunique()), "done_rows": int((~live).sum()),
+            "cells": cells, "cell_min": int(cells.min()), "cell_median": float(np.median(cells)), "cell_max": int(cells.max()),
+            "cells_under_500": int((cells < 500).sum()), "cap_share": float(at_cap.mean())}
+
+
 if __name__ == "__main__":
-    df = main()
-    print(f"wrote {len(df)} rows, {df['episode_id'].nunique()} episodes to {BUFFER_PATH}")
+    import sys
+
+    sqrt = "--sqrt" in sys.argv[1:]
+    df = main_sqrt() if sqrt else main()
+    cov = coverage(df)
+    print(f"wrote {cov['rows']} rows, {cov['episodes']} episodes ({cov['done_rows']} done) to "
+          f"{SQRT_BUFFER_PATH if sqrt else BUFFER_PATH}")
+    print(f"rows per (t_left, x_left) cell: min {cov['cell_min']}, median {cov['cell_median']:.0f}, max {cov['cell_max']}, "
+          f"{cov['cells_under_500']} cells under 500; {cov['cap_share']:.1%} of non-final steps at the 10% cap")

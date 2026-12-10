@@ -10,8 +10,11 @@ import numpy as np
 import pandas as pd
 import torch
 
+from scipy.optimize import curve_fit
+
 import ac
-from market import MarketParams, TrueMarket
+import ac_sqrt
+from market import SQRT_C, MarketParams, TrueMarket
 
 
 class Policy(Protocol):
@@ -112,10 +115,44 @@ def _ols_through_origin(x: np.ndarray, y: np.ndarray) -> tuple[float, float, flo
     return b, float(np.sqrt(s2 / xx)), s2
 
 
+def _fill_frame(buffer: pd.DataFrame, p: MarketParams) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(n_shares, dS, S_{k-1} - fill_price) per buffer row. S_{k-1} is rebuilt per episode as p.S0 plus the earlier
+    dS (in TrueMarket's summation order, so exactly), so each episode must hold contiguous steps starting at S0: a
+    full-day episode from step 1 or a mid-day TrueMarket.reset start from step N - steps_left + 1."""
+    need = {"episode_id", "step", "n_shares", "dS", "fill_price"}
+    if missing := need - set(buffer.columns):
+        raise ValueError(f"buffer is missing columns {sorted(missing)}")
+    df = buffer.sort_values(["episode_id", "step"], kind="stable")
+    if len(df) < 3:
+        raise ValueError("buffer needs at least 3 rows")
+    ep = df["episode_id"]
+    step = df["step"].to_numpy()
+    first = df.groupby("episode_id", sort=False)["step"].transform("first").to_numpy()
+    if not np.array_equal(step - first, df.groupby("episode_id", sort=False).cumcount().to_numpy()) or np.any(first < 1):
+        raise ValueError("every episode must contain contiguous steps")
+    S_prev = df["dS"].groupby(ep).shift(1, fill_value=p.S0).groupby(ep).cumsum().to_numpy()
+    n = df["n_shares"].to_numpy(dtype=np.float64)
+    return n, df["dS"].to_numpy(dtype=np.float64), S_prev - df["fill_price"].to_numpy(dtype=np.float64)
+
+
+def _permanent(n: np.ndarray, dS: np.ndarray, p: MarketParams) -> tuple[dict, dict]:
+    """dS = -gamma * n + sigma * sqrt(tau) * xi by OLS: estimates and SEs of gamma and sigma."""
+    neg_gamma, gamma_se, s2 = _ols_through_origin(n, dS)
+    sigma = float(np.sqrt(s2 / p.tau))
+    return {"gamma": -neg_gamma, "sigma": sigma}, {"gamma": gamma_se, "sigma": sigma / np.sqrt(2.0 * (len(n) - 1))}
+
+
+def _plug_params(p: MarketParams, est: dict) -> MarketParams:
+    try:
+        return replace(p, **est)
+    except AssertionError:
+        raise ValueError(f"estimates give eta_tilde = eta - gamma * tau / 2 <= 0: {est}") from None
+
+
 def plugin_ac(buffer: pd.DataFrame, params: MarketParams | None = None) -> dict:
     """Plug-in Almgren-Chriss: estimate gamma, sigma and eta from buffer rows by OLS, then solve ac.py.
 
-    S_{k-1} is rebuilt per episode as params.S0 plus the earlier dS, so episodes must hold steps 1..k contiguously.
+    S_{k-1} is rebuilt per episode as params.S0 plus the earlier dS, so episodes must hold contiguous steps from S0.
     - permanent: dS = -gamma * n + sigma * sqrt(tau) * xi        (gamma: slope; sigma: residual sd / sqrt(tau))
     - temporary: S_{k-1} - fill = eta * (n / tau) + e            (eta: slope)
     Standard errors are the OLS slope SEs; se(sigma) = sigma / sqrt(2 * (m - 1)).
@@ -123,33 +160,80 @@ def plugin_ac(buffer: pd.DataFrame, params: MarketParams | None = None) -> dict:
     "estimates": {"gamma", "sigma", "eta"}, "se": {"gamma", "sigma", "eta"}, "n_rows"}.
     """
     p = params if params is not None else MarketParams()
-    need = {"episode_id", "step", "n_shares", "dS", "fill_price"}
-    if missing := need - set(buffer.columns):
-        raise ValueError(f"buffer is missing columns {sorted(missing)}")
-    df = buffer.sort_values(["episode_id", "step"], kind="stable")
-    if len(df) < 3:
-        raise ValueError("buffer needs at least 3 rows")
-    g = df.groupby("episode_id", sort=False)
-    if not np.array_equal(df["step"].to_numpy(), g.cumcount().to_numpy() + 1):
-        raise ValueError("every episode must contain steps 1..k contiguously")
-    # Same additions in the same order as TrueMarket (S += dS), so S_{k-1} is rebuilt exactly.
-    S_prev = df["dS"].groupby(df["episode_id"]).shift(1, fill_value=p.S0).groupby(df["episode_id"]).cumsum().to_numpy()
-    n = df["n_shares"].to_numpy(dtype=np.float64)
-    neg_gamma, gamma_se, s2 = _ols_through_origin(n, df["dS"].to_numpy(dtype=np.float64))
-    eta, eta_se, _ = _ols_through_origin(n / p.tau, S_prev - df["fill_price"].to_numpy(dtype=np.float64))
-    sigma = float(np.sqrt(s2 / p.tau))
-    est = {"gamma": -neg_gamma, "sigma": sigma, "eta": eta}
-    try:
-        plug = replace(p, **est)
-    except AssertionError:
-        raise ValueError(f"estimates give eta_tilde = eta - gamma * tau / 2 <= 0: {est}") from None
-    return {
-        "holdings": ac.optimal_holdings(plug),
-        "params": plug,
-        "estimates": est,
-        "se": {"gamma": gamma_se, "sigma": sigma / np.sqrt(2.0 * (len(n) - 1)), "eta": eta_se},
-        "n_rows": len(n),
-    }
+    n, dS, impact = _fill_frame(buffer, p)
+    est, se = _permanent(n, dS, p)
+    eta, eta_se, _ = _ols_through_origin(n / p.tau, impact)
+    est["eta"], se["eta"] = eta, eta_se
+    plug = _plug_params(p, est)
+    return {"holdings": ac.optimal_holdings(plug), "params": plug, "estimates": est, "se": se, "n_rows": len(n)}
+
+
+def plugin_linear_sqrt(buffer: pd.DataFrame, params: MarketParams | None = None) -> dict:
+    """Misspecified plug-in for the sqrt market: fit a linear eta to the fills and solve ac.py (`plugin_ac`)."""
+    return plugin_ac(buffer, params)
+
+
+def _power_law(n: np.ndarray, a: float, p: float, n0: float) -> np.ndarray:
+    return a * (n / n0) ** p
+
+
+def plugin_power(buffer: pd.DataFrame, params: MarketParams | None = None) -> dict:
+    """Plug-in power-law impact: fit S_{k-1} - fill = c * n^p + sigma_f * eps by nonlinear least squares, then solve
+    ac_sqrt.py with exponent p.
+
+    gamma and sigma come from the same OLS as `plugin_ac`. The NLS uses rows with n > 0 (n = 0 rows carry no
+    information on c or p) and is solved as a * (n / n0)^p with n0 the median trade, c = a * n0^-p. SEs of (a, p)
+    come from scipy curve_fit's covariance, se(c) by the delta method. fill_noise = residual sd (ddof = 2) of the fit
+    rows, se = fill_noise / sqrt(2 * (m - 2)). Returns {"holdings", "params" (MarketParams with gamma, sigma),
+    "estimates": {"gamma", "sigma", "c", "p", "fill_noise"}, "se": (same keys), "cov_cp" (2x2), "n_rows", "n_fit"}.
+    """
+    p_ = params if params is not None else MarketParams()
+    n, dS, impact = _fill_frame(buffer, p_)
+    est, se = _permanent(n, dS, p_)
+    m = n > 0
+    if m.sum() < 3:
+        raise ValueError("plugin_power needs at least 3 rows with n_shares > 0")
+    nf, yf = n[m], impact[m]
+    n0 = float(np.median(nf))
+    if nf.max() - nf.min() <= 1e-9 * nf.max():
+        raise ValueError("plugin_power needs varying n_shares to identify the exponent p")
+    pos = yf > 0
+    if pos.sum() >= 2:  # start from the log-log OLS fit
+        p0, la = np.polyfit(np.log(nf[pos] / n0), np.log(yf[pos]), 1)
+        start = (float(np.exp(la)), float(p0))
+    else:
+        start = (float(np.mean(np.abs(yf))) or 1.0, 1.0)
+
+    def jac(x, a, p):
+        r = (x / n0) ** p
+        return np.column_stack([r, a * r * np.log(x / n0)])
+
+    (a, pw), cov_ap = curve_fit(lambda x, a, p: _power_law(x, a, p, n0), nf, yf, p0=start, jac=jac, method="lm", maxfev=10_000)
+    c = float(a * n0**-pw)
+    g = np.array([[n0**-pw, -c * np.log(n0)], [0.0, 1.0]])  # d(c, p) / d(a, p)
+    cov_cp = g @ cov_ap @ g.T
+    resid = yf - _power_law(nf, a, pw, n0)
+    sf = float(np.sqrt(resid @ resid / (len(nf) - 2)))
+    est |= {"c": c, "p": float(pw), "fill_noise": sf}
+    se |= {"c": float(np.sqrt(cov_cp[0, 0])), "p": float(np.sqrt(cov_cp[1, 1])), "fill_noise": sf / np.sqrt(2.0 * (len(nf) - 2))}
+    plug = _plug_params(p_, {"gamma": est["gamma"], "sigma": est["sigma"]})
+    opt = ac_sqrt.optimise(plug, c=c, fill_noise=sf, power=float(pw))
+    if not opt["success"]:
+        raise ValueError(f"ac_sqrt.optimise failed on the plug-in estimates {est}: {opt['message']}")
+    return {"holdings": opt["holdings"], "params": plug, "estimates": est, "se": se, "cov_cp": cov_cp,
+            "n_rows": len(n), "n_fit": int(m.sum())}
+
+
+def true_objective(
+    params: MarketParams, holdings: np.ndarray, impact: str = "linear", fill_noise: float = 0.0, c: float = SQRT_C
+) -> float:
+    """Exact objective of a static schedule in TrueMarket(params, impact=impact, fill_noise=fill_noise, c=c):
+    ac.objective for the default linear market, else ac_sqrt.objective (linear impact as power 1, c = eta / tau)."""
+    if impact == "linear":
+        if fill_noise == 0.0:
+            return ac.objective(params, holdings)
+        return ac_sqrt.objective(params, holdings, c=params.eta / params.tau, fill_noise=fill_noise, power=1.0)
+    return ac_sqrt.objective(params, holdings, c=c, fill_noise=fill_noise)
 
 
 def benchmarks(
@@ -157,23 +241,31 @@ def benchmarks(
     seed: int = 0,
     n_paths: int = 10_000,
     buffer: pd.DataFrame | None = None,
+    impact: str = "linear",
+    fill_noise: float = 0.0,
+    c: float = SQRT_C,
 ) -> dict[str, dict]:
-    """TWAP, AC optimum and (given a buffer) plug-in AC, evaluated on TrueMarket(params, seed) with common random numbers.
+    """TWAP, AC optimum, (sqrt market) the ac_sqrt numerical optimum and (given a buffer) the plug-ins plugin_ac,
+    plugin_linear_sqrt and plugin_power, evaluated on TrueMarket(params, seed, impact, fill_noise, c) with common
+    random numbers.
 
-    Every entry carries "analytic", the true-parameter ac.objective of its schedule. "plugin_ac" also carries
-    the plugin_ac "estimates" and "se".
+    Every entry carries "analytic", the exact true-market objective of its schedule (`true_objective`). Plug-in
+    entries also carry their "estimates" and "se".
     """
     p = params if params is not None else MarketParams()
     policies = benchmark_policies(p)
-    plug = None
+    if impact == "sqrt":
+        policies["ac_sqrt"] = StaticSchedule(p, ac_sqrt.optimal_holdings(p, c=c, fill_noise=fill_noise))
+    plugs = {}
     if buffer is not None:
-        plug = plugin_ac(buffer, p)
-        policies["plugin_ac"] = StaticSchedule(p, plug["holdings"])
-    res = compare(policies, lambda: TrueMarket(p, seed=seed), n_paths)
-    res["twap"]["analytic"] = ac.objective(p, ac.twap_holdings(p))
-    res["ac"]["analytic"] = ac.objective(p, ac.optimal_holdings(p))
-    if plug is not None:
-        res["plugin_ac"] |= {"analytic": ac.objective(p, plug["holdings"]), "estimates": plug["estimates"], "se": plug["se"]}
+        plugs = {"plugin_ac": plugin_ac(buffer, p), "plugin_linear_sqrt": plugin_linear_sqrt(buffer, p),
+                 "plugin_power": plugin_power(buffer, p)}
+        policies |= {name: StaticSchedule(p, plug["holdings"]) for name, plug in plugs.items()}
+    res = compare(policies, lambda: TrueMarket(p, seed=seed, impact=impact, fill_noise=fill_noise, c=c), n_paths)
+    for name, pol in policies.items():
+        res[name]["analytic"] = true_objective(p, pol.holdings, impact, fill_noise, c)
+    for name, plug in plugs.items():
+        res[name] |= {"estimates": plug["estimates"], "se": plug["se"]}
     return res
 
 

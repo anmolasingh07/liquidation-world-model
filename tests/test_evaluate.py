@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+import pandas as pd
 
 import ac
 from collect import RandomPolicy
@@ -12,10 +13,15 @@ from evaluate import (
     episode_costs,
     evaluate,
     plugin_ac,
+    plugin_linear_sqrt,
+    plugin_power,
     rollout,
+    true_objective,
     summarise,
 )
-from market import MarketParams, TrueMarket
+import ac_sqrt
+from collect import main as collect_main
+from market import SQRT_C, SQRT_FILL_NOISE, MarketParams, TrueMarket, sqrt_market
 
 P = MarketParams()
 
@@ -193,7 +199,7 @@ def test_plugin_ac_validates_buffer(big_buffer):
 def test_benchmarks_scores_plugin_ac_on_crn_paths(big_buffer):
     n = 2000
     b = benchmarks(P, seed=0, n_paths=n, buffer=big_buffer)
-    assert set(b) == {"twap", "ac", "plugin_ac"}
+    assert set(b) == {"twap", "ac", "plugin_ac", "plugin_linear_sqrt", "plugin_power"}
     plug = plugin_ac(big_buffer, P)
     assert b["plugin_ac"]["estimates"] == plug["estimates"] and b["plugin_ac"]["se"] == plug["se"]
     assert b["plugin_ac"]["analytic"] == pytest.approx(ac.objective(P, plug["holdings"]))
@@ -205,3 +211,84 @@ def test_benchmarks_scores_plugin_ac_on_crn_paths(big_buffer):
     # CRN: plug-in and AC see the same shocks, so their per-path gap is far smaller than either cost's spread.
     assert np.std(same - ac_costs) < 0.05 * np.std(ac_costs)
     assert b["ac"]["mean"] == pytest.approx(ac_costs.mean())
+
+
+@pytest.fixture(scope="module")
+def sqrt_buffer():
+    return collect_rollout(RandomPolicy(P, seed=1), sqrt_market(P, seed=2), 5000, "random")
+
+
+def test_plugin_power_recovers_sqrt_market_within_4_se(sqrt_buffer):
+    r = plugin_power(sqrt_buffer, P)
+    truth = {"gamma": P.gamma, "sigma": P.sigma, "c": SQRT_C, "p": 0.5, "fill_noise": SQRT_FILL_NOISE}
+    for k, v in truth.items():
+        assert 0 < r["se"][k] and abs(r["estimates"][k] - v) <= 4 * r["se"][k], k
+    assert r["n_rows"] == 5000 * P.N and r["n_fit"] == int((sqrt_buffer["n_shares"] > 0).sum())
+    assert r["params"] == MarketParams(gamma=r["estimates"]["gamma"], sigma=r["estimates"]["sigma"])
+    e = r["estimates"]
+    np.testing.assert_allclose(r["holdings"], ac_sqrt.optimal_holdings(r["params"], e["c"], e["fill_noise"], e["p"]))
+    np.testing.assert_allclose(r["holdings"], ac_sqrt.optimal_holdings(P), atol=0.01 * P.X)
+
+
+def test_plugin_power_on_linear_market_is_plugin_ac(big_buffer):
+    r, lin = plugin_power(big_buffer, P), plugin_ac(big_buffer, P)
+    assert r["estimates"]["p"] == pytest.approx(1.0, abs=1e-9)
+    assert r["estimates"]["c"] == pytest.approx(P.eta / P.tau, rel=1e-9)
+    assert r["estimates"]["fill_noise"] < 1e-9
+    np.testing.assert_allclose(r["holdings"], lin["holdings"], atol=1e-5 * P.X)
+
+
+def test_plugin_linear_sqrt_fits_linear_eta(sqrt_buffer):
+    r = plugin_linear_sqrt(sqrt_buffer, P)
+    assert r["estimates"] == plugin_ac(sqrt_buffer, P)["estimates"]
+    # OLS slope of c * sqrt(n) on n through the origin: c * sum n^1.5 / sum n^2 (+ noise)
+    n = sqrt_buffer["n_shares"].to_numpy()
+    assert r["estimates"]["eta"] == pytest.approx(SQRT_C * np.sum(n**1.5) / np.sum(n**2), abs=4 * r["se"]["eta"])
+    np.testing.assert_allclose(r["holdings"], ac.optimal_holdings(r["params"]))
+
+
+def test_plugins_accept_midday_buffer(tmp_path, sqrt_buffer):
+    buf = collect_main(n_rows=3000, path=tmp_path / "b.parquet", seed=0, impact="sqrt", fill_noise=SQRT_FILL_NOISE)
+    assert (buf.groupby("episode_id")["step"].first() > 1).any()
+    renumbered = buf.assign(step=buf.groupby("episode_id").cumcount() + 1)
+    for f in (plugin_ac, plugin_linear_sqrt, plugin_power):
+        assert f(buf, P)["estimates"] == f(renumbered, P)["estimates"]
+    for f in (plugin_linear_sqrt, plugin_power):
+        with pytest.raises(ValueError):
+            f(sqrt_buffer[sqrt_buffer["step"] != 3], P)
+
+
+def test_benchmarks_sqrt_market(sqrt_buffer):
+    n = 2000
+    b = benchmarks(P, seed=0, n_paths=n, buffer=sqrt_buffer, impact="sqrt", fill_noise=SQRT_FILL_NOISE)
+    assert set(b) == {"twap", "ac", "ac_sqrt", "plugin_ac", "plugin_linear_sqrt", "plugin_power"}
+    opt = ac_sqrt.optimise(P)
+    assert b["ac_sqrt"]["analytic"] == pytest.approx(opt["objective"])
+    for name in b:
+        assert b[name]["analytic"] >= b["ac_sqrt"]["analytic"] - 1e-6, name
+    assert b["ac"]["analytic"] == pytest.approx(ac_sqrt.objective(P, ac.optimal_holdings(P)))
+    assert b["plugin_power"]["analytic"] < b["plugin_linear_sqrt"]["analytic"]
+    assert set(b["plugin_power"]["estimates"]) == {"gamma", "sigma", "c", "p", "fill_noise"}
+    # same CRN paths: identical schedules give identical sample costs
+    assert b["plugin_ac"]["mean"] == b["plugin_linear_sqrt"]["mean"]
+
+
+def test_true_objective():
+    h = ac.twap_holdings(P)
+    assert true_objective(P, h) == ac.objective(P, h)
+    assert true_objective(P, h, "linear", 0.0) == ac.objective(P, h)
+    assert true_objective(P, h, "linear", 0.02) == pytest.approx(ac.objective(P, h) + P.lam * 0.02**2 * np.sum(ac.trades(h) ** 2))
+    assert true_objective(P, h, "sqrt", SQRT_FILL_NOISE) == ac_sqrt.objective(P, h)
+
+
+def test_plugin_power_rejects_constant_trade_sizes():
+    p = MarketParams()
+    rng = np.random.default_rng(0)
+    m = 50
+    buf = pd.DataFrame({
+        "episode_id": np.arange(m), "step": np.ones(m, dtype=int), "n_shares": np.full(m, 5000.0),
+        "dS": -p.gamma * 5000 + 0.5 * rng.standard_normal(m),
+        "fill_price": p.S0 - 0.1 + 0.02 * rng.standard_normal(m),
+    })
+    with pytest.raises(ValueError, match="varying n_shares"):
+        plugin_power(buf, p)
