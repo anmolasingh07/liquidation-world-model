@@ -63,7 +63,7 @@ def optimise(
     """Minimise `objective` over static schedules with scipy SLSQP (analytic gradient) on the trade fractions
     u = n / X, with 0 <= u_k <= 1 and sum_k u_k = 1. Multi-start (the objective is nonconvex for power < 1): from `x0`
     (holdings; default `ac.optimal_holdings(params)`), TWAP, geometric schedules u_k ~ r^k (r = 0.8, 0.5) and the
-    immediate sale; returns the best successful run. Deterministic. Returns {"holdings", "objective", "success", "nit", "message"}."""
+    immediate sale and the cheapest single-period sale; returns the best successful run. Deterministic. Returns {"holdings", "objective", "success", "nit", "message"}."""
     p = params
     X, lam = p.X, p.lam
     start = ac.trades(ac.optimal_holdings(p) if x0 is None else ac._check(p, x0)) / X
@@ -89,9 +89,13 @@ def optimise(
         )
 
     # The objective is nonconvex for power < 1, so SLSQP can stall at a stationary point such as TWAP: multi-start
-    # from the given start, TWAP, geometric front-loaded schedules and the immediate sale, keep the best.
+    # from the given start, TWAP, geometric front-loaded schedules, the immediate sale and the cheapest single-period
+    # sale (not the first one when intraday < 0 puts the volume peak mid-day), keep the best.
     k = np.arange(p.N)
-    starts = [start, np.full(p.N, 1.0 / p.N)] + [r**k / np.sum(r**k) for r in (0.8, 0.5)] + [np.eye(p.N)[0]]
+    e = np.eye(p.N)
+    best_single = min(range(p.N), key=lambda j: f(e[j])[0])
+    singles = [e[0]] + ([e[best_single]] if best_single else [])
+    starts = [start, np.full(p.N, 1.0 / p.N)] + [r**k / np.sum(r**k) for r in (0.8, 0.5)] + singles
     runs = [solve(u0) for u0 in starts]
     ok = [r for r in runs if r.success] or runs
     res = min(ok, key=lambda r: r.fun)

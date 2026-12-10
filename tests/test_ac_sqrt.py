@@ -187,3 +187,12 @@ def test_intraday_formula_and_optimum():
                 h = np.r_[P.X, P.X - np.cumsum(m)]
                 h[-1] = 0.0
                 assert ac_sqrt.objective(P, h, intraday=A) >= out["objective"] - 1e-6
+
+
+def test_intraday_optimum_finds_mid_day_single_sale():
+    # intraday < 0 peaks volume mid-day; with strong permanent impact the best sale is all in one later period.
+    p = MarketParams(gamma=1e-5)
+    singles = [np.concatenate([np.full(j + 1, p.X), np.zeros(p.N - j)]) for j in range(p.N)]
+    best = min(ac_sqrt.objective(p, x, intraday=-0.5) for x in singles)
+    out = ac_sqrt.optimise(p, intraday=-0.5)
+    assert out["success"] and out["objective"] <= best * (1 + 1e-9)

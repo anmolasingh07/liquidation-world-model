@@ -96,7 +96,7 @@ sqrt:   fill_k = S_{k-1} - c * sqrt(n_k) / sqrt(V_k) + fill_noise * eps_k
 linear: fill_k = S_{k-1} - eta * v_k / V_k            + fill_noise * eps_k
 ```
 
-The permanent impact and the price process are unchanged. `intraday > -1` (positive volume), else `ValueError`.
+The permanent impact and the price process are unchanged. Finite `intraday > -1` (positive volume), else `ValueError` (also from `volume_profile`, so from the `ac_sqrt` functions).
 `intraday = 0` (default) is the market above, bit for bit.
 
 Any object with this `reset` / `step` / `obs` interface is a **Market**. Only `TrueMarket.reset` takes the
@@ -153,7 +153,7 @@ Defaults `c=SQRT_C`, `fill_noise=SQRT_FILL_NOISE`, `power=0.5`, `intraday=0.0`, 
 - `optimise(params, c=SQRT_C, fill_noise=SQRT_FILL_NOISE, power=0.5, x0=None, intraday=0.0) -> dict`: minimises `objective` over
   static schedules with scipy SLSQP and an analytic gradient, on `u = n / X` with `0 <= u_k <= 1`, `sum u_k = 1`.
   The objective is nonconvex for `power < 1`, so it multi-starts from `x0` (default `ac.optimal_holdings(params)`),
-  TWAP, geometric `u_k ~ r^k` (`r = 0.8, 0.5`) and the immediate sale, and returns the best successful run. Deterministic. Returns
+  TWAP, geometric `u_k ~ r^k` (`r = 0.8, 0.5`) the immediate sale and the cheapest single-period sale, and returns the best successful run. Deterministic. Returns
   `{"holdings", "objective", "success", "nit", "message"}`.
 - `optimal_holdings(params, c=SQRT_C, fill_noise=SQRT_FILL_NOISE, power=0.5, intraday=0.0) -> np.ndarray`: `optimise(...)["holdings"]`;
   `RuntimeError` if SLSQP fails.
