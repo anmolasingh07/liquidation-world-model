@@ -35,7 +35,7 @@ Properties: `T = N * tau`, `eta_tilde = eta - gamma * tau / 2`.
 Construction asserts `eta_tilde > 0`. With the defaults `kappa * T ≈ 2.31`, so the
 optimal schedule is front loaded (first trade ≈ 11.1% of `X` vs 5% for TWAP).
 
-### `TrueMarket(params: MarketParams | None = None, seed: int = 0, impact: str = "linear", fill_noise: float = 0.0, c: float = SQRT_C)`
+### `TrueMarket(params: MarketParams | None = None, seed: int = 0, impact: str = "linear", fill_noise: float = 0.0, c: float = SQRT_C, intraday: float = 0.0)`
 
 Ground truth. Discrete Almgren-Chriss dynamics with `xi_k ~ N(0, 1)` iid drawn
 from `numpy.random.default_rng(seed)`:
@@ -81,8 +81,23 @@ S_k    = S_{k-1} + sigma * sqrt(tau) * xi_k - tau * gamma * v_k
   price shocks: the same seed gives the same `xi_k` with or without fill noise. `fill_noise = 0` draws nothing.
 - `impact` must be `"linear"` or `"sqrt"`, `c > 0`, `fill_noise >= 0`, else `ValueError`. `eta` is unused under `"sqrt"`.
 - The defaults (`impact="linear"`, `fill_noise=0.0`) are the market above, bit for bit.
-- `sqrt_market(params=None, seed=0)` = `TrueMarket(params, seed, impact="sqrt", fill_noise=SQRT_FILL_NOISE, c=SQRT_C)`,
-  **the sqrt market**.
+- `sqrt_market(params=None, seed=0, intraday=0.0)` = `TrueMarket(params, seed, impact="sqrt",
+  fill_noise=SQRT_FILL_NOISE, c=SQRT_C, intraday=intraday)`, **the sqrt market**.
+
+#### Intraday volume profile
+
+`volume_profile(N, intraday=0.0) -> np.ndarray` (shape `(N,)`): `V_k` proportional to `1 + a * ((k - (N+1)/2) / ((N-1)/2))^2`
+for `k = 1..N` (for `N = 20`: `(k - 10.5) / 9.5`), normalised to mean 1; `a = intraday`, `a > 0` is a U shape
+(for `a = 2`: `V_1 = V_20 = 1.727`, `V_10 = V_11 = 0.579`). With `intraday = a != 0` the temporary impact depends on
+participation `n_k / V_k`, at the absolute step `k` (mid-day starts included):
+
+```
+sqrt:   fill_k = S_{k-1} - c * sqrt(n_k) / sqrt(V_k) + fill_noise * eps_k
+linear: fill_k = S_{k-1} - eta * v_k / V_k            + fill_noise * eps_k
+```
+
+The permanent impact and the price process are unchanged. Finite `intraday > -1` (positive volume), else `ValueError` (also from `volume_profile`, so from the `ac_sqrt` functions).
+`intraday = 0` (default) is the market above, bit for bit.
 
 Any object with this `reset` / `step` / `obs` interface is a **Market**. Only `TrueMarket.reset` takes the
 mid-day start arguments; `DreamMarket.reset()` and the batched markets' `reset()` always start a full-day episode.
@@ -95,13 +110,13 @@ each running `n_rollouts` consecutive episodes, advanced together (`B = n_copies
 episode `b % n_rollouts` of copy `b // n_rollouts` and gets exactly the random draws of that episode of the
 unbatched market, so copies share common random numbers.
 
-`BatchTrueMarket(params=None, seed=0, n_rollouts=1, n_copies=1, impact="linear", fill_noise=0.0, c=SQRT_C)` (and `BatchDreamMarket`, below): `reset() -> obs`
+`BatchTrueMarket(params=None, seed=0, n_rollouts=1, n_copies=1, impact="linear", fill_noise=0.0, c=SQRT_C, intraday=0.0)` (and `BatchDreamMarket`, below): `reset() -> obs`
 of shape `(B, 3)`; `step(n_shares: np.ndarray (B,)) -> (obs (B, 3), fill_price (B,), done: bool, info)` with the
 `TrueMarket` semantics per row and `info` values as arrays of shape `(B,)` (`cost` when done). `BatchTrueMarket`
 costs equal `TrueMarket` costs exactly; `BatchDreamMarket` costs match `DreamMarket` to float32 summation order
 (tested at `rtol=1e-5`).
 
-`TrueMarket.batch` passes its `impact`, `fill_noise` and `c` on; batched fill noise uses the same `eps` draws as the
+`TrueMarket.batch` passes its `impact`, `fill_noise`, `c` and `intraday` on; batched fill noise uses the same `eps` draws as the
 unbatched episodes.
 
 ## `ac.py` (implemented)
@@ -126,19 +141,21 @@ The moment functions raise `ValueError` for anything that is not a static schedu
 
 Static schedules in the sqrt market, generalised to temporary impact `c * n^power` (`power = 0.5` is the sqrt
 market; `power = 1`, `c = eta / tau`, `fill_noise = 0` is the linear market). Same holdings checks as `ac.py`.
-Defaults `c=SQRT_C`, `fill_noise=SQRT_FILL_NOISE`, `power=0.5`, i.e. `sqrt_market`. `lam` comes from `params`.
+Defaults `c=SQRT_C`, `fill_noise=SQRT_FILL_NOISE`, `power=0.5`, `intraday=0.0`, i.e. `sqrt_market`. `lam` comes from
+`params`. `intraday = a` uses temporary impact `c * (n_k / V_k)^power` with `V = volume_profile(N, a)` (for `power = 0.5`,
+`sqrt_market(intraday=a)`); `intraday = 0` is the flat profile, bit for bit.
 
-- `expected_cost(params, holdings, c=SQRT_C, power=0.5) -> float`: exact,
-  `E[IS] = gamma * sum_k n_k x_k + c * sum_k n_k^(1 + power)`.
+- `expected_cost(params, holdings, c=SQRT_C, power=0.5, intraday=0.0) -> float`: exact,
+  `E[IS] = gamma * sum_k n_k x_k + c * sum_k V_k^-power * n_k^(1 + power)`.
 - `cost_variance(params, holdings, fill_noise=SQRT_FILL_NOISE) -> float`: exact,
-  `Var[IS] = sigma^2 * tau * sum_{k=1..N} x_k^2 + fill_noise^2 * sum_k n_k^2`.
-- `objective(params, holdings, c=SQRT_C, fill_noise=SQRT_FILL_NOISE, power=0.5) -> float`: `E + lam * Var`.
-- `optimise(params, c=SQRT_C, fill_noise=SQRT_FILL_NOISE, power=0.5, x0=None) -> dict`: minimises `objective` over
+  `Var[IS] = sigma^2 * tau * sum_{k=1..N} x_k^2 + fill_noise^2 * sum_k n_k^2` (independent of `intraday`).
+- `objective(params, holdings, c=SQRT_C, fill_noise=SQRT_FILL_NOISE, power=0.5, intraday=0.0) -> float`: `E + lam * Var`.
+- `optimise(params, c=SQRT_C, fill_noise=SQRT_FILL_NOISE, power=0.5, x0=None, intraday=0.0) -> dict`: minimises `objective` over
   static schedules with scipy SLSQP and an analytic gradient, on `u = n / X` with `0 <= u_k <= 1`, `sum u_k = 1`.
   The objective is nonconvex for `power < 1`, so it multi-starts from `x0` (default `ac.optimal_holdings(params)`),
-  TWAP, geometric `u_k ~ r^k` (`r = 0.8, 0.5`) and the immediate sale, and returns the best successful run. Deterministic. Returns
+  TWAP, geometric `u_k ~ r^k` (`r = 0.8, 0.5`) the immediate sale and the cheapest single-period sale, and returns the best successful run. Deterministic. Returns
   `{"holdings", "objective", "success", "nit", "message"}`.
-- `optimal_holdings(params, c=SQRT_C, fill_noise=SQRT_FILL_NOISE, power=0.5) -> np.ndarray`: `optimise(...)["holdings"]`;
+- `optimal_holdings(params, c=SQRT_C, fill_noise=SQRT_FILL_NOISE, power=0.5, intraday=0.0) -> np.ndarray`: `optimise(...)["holdings"]`;
   `RuntimeError` if SLSQP fails.
 
 ## Buffer parquet schema (specified only)
@@ -164,7 +181,9 @@ The obs after the step is the next row's obs within the same episode; for a `don
 
 ### `collect.py`
 
-- `RandomPolicy(params=None, seed=0, max_frac=0.10)`: `act(obs)` sells `min(U(0, 2 * x_left / steps_left), max_frac * X)`.
+- `RandomPolicy(params=None, seed=0, max_frac=0.10, sizing="pace")`: `act(obs)` sells
+  `min(U(0, 2 * x_left / steps_left), max_frac * X)` (`sizing="pace"`) or `U(0, min(x_left, max_frac * X))`
+  (`sizing="uniform"`, independent of steps left); other `sizing` raises `ValueError`.
 - `rollout(policy, market, n, source, start_id=0, starts=None, max_steps=None) -> DataFrame`: `n` episodes in the
   buffer schema; `starts`, if given, is a length-`n` sequence of `market.reset` argument tuples. `max_steps`, if
   given, stops recording each episode after that many steps.
@@ -175,18 +194,22 @@ The obs after the step is the next row's obs within the same episode; for a `don
   `last_return = sigma * sqrt(tau) * z / S0`, `z ~ N(0, 1)` (the true one-step return from `S0` without impact),
   full-day starts get 0. Recorded lengths `min(steps_left, max_steps)` sum to exactly `n_rows` (the last episode is
   shortened to fit).
-- `main(n_rows=500_000, path="data/buffer.parquet", seed=0, max_steps=2, impact="linear", fill_noise=0.0)` (`python collect.py`): writes
+- `main(n_rows=500_000, path="data/buffer.parquet", seed=0, max_steps=2, impact="linear", fill_noise=0.0, intraday=0.0, max_frac=0.10, sizing="pace")` (`python collect.py`): writes
   `data/buffer.parquet` with exactly `n_rows` `source="random"` rows of `RandomPolicy` on `TrueMarket`, each episode
   started from `random_starts` and recorded for at most `max_steps` steps. The forced final sale only appears
   when an episode reaches step `N` within them. Policy, market and start seeds come from `SeedSequence(seed).generate_state(3)`.
-  `impact` / `fill_noise` select the `TrueMarket`.
-- `main_sqrt(n_rows=500_000, path="data/buffer_sqrt.parquet", seed=0, max_steps=2)` (`python collect.py --sqrt`):
-  `main` in the sqrt market (`impact="sqrt"`, `fill_noise=SQRT_FILL_NOISE`). With the same `seed` it has the same
-  starts, trades and price shocks as `data/buffer.parquet`; only `fill_price` differs.
-- `coverage(df, params=None, bins=20, max_frac=0.10) -> dict`: `rows`, `episodes`, `done_rows`, `cells` (an `(N, bins)`
+  `impact` / `fill_noise` / `intraday` select the `TrueMarket`; `max_frac` / `sizing` set the `RandomPolicy`.
+- `main_sqrt(n_rows=500_000, path="data/buffer_sqrt.parquet", seed=0, max_steps=2, intraday=SQRT_BUFFER_INTRADAY,
+  max_frac=SQRT_BUFFER_MAX_FRAC, sizing=SQRT_BUFFER_SIZING)` (`python collect.py --sqrt`): `main` in the sqrt market
+  (`impact="sqrt"`, `fill_noise=SQRT_FILL_NOISE`) with `SQRT_BUFFER_INTRADAY = 2.0`, `SQRT_BUFFER_MAX_FRAC = 0.35` and
+  `SQRT_BUFFER_SIZING = "uniform"`, so trades are `U(0, min(x_left, 0.35 * X))` at every time of day. Same starts and
+  price shocks as `main(seed=seed)`; trades equal `main(seed=seed, max_frac=0.35, sizing="uniform")`'s.
+- `coverage(df, params=None, bins=20, max_frac=0.10, trade_bins=20, big_frac=0.25) -> dict`: `rows`, `episodes`, `done_rows`, `cells` (an `(N, bins)`
   int array of pre-trade rows, row `steps_left - 1 = rint(t_left_frac * N) - 1`, column `floor(x_left_frac * bins)`
   clipped to `bins - 1`), `cell_min`, `cell_median`, `cell_max`, `cells_under_500` and `cap_share` (share of non-done
-  rows executed at `max_frac * X`).
+  rows executed at `max_frac * X`), `trade_cells` (an `(N, trade_bins)` int array over all rows, same row index,
+  column `floor(n_shares / X * trade_bins)` clipped to `trade_bins - 1`) and `big_trade_rows` (`(N,)`, rows with
+  `n_shares / X > big_frac` per steps left; `[N - 1]` is `t_left_frac = 1.0`).
 
 ## `world_model.py` (implemented)
 
@@ -323,15 +346,17 @@ comparisons between policies use common random numbers.
     "cov_cp", "n_rows", "n_fit"}`.
   - Raises `ValueError` like `plugin_ac`, for fewer than 3 rows with `n > 0`, for constant `n` (relative spread
     `<= 1e-9`, `p` not identified), or if the optimiser fails. `benchmarks` propagates it, as it does for `plugin_ac`.
-- `true_objective(params, holdings, impact="linear", fill_noise=0.0, c=SQRT_C) -> float`: exact objective of a static
-  schedule in `TrueMarket(params, impact=impact, fill_noise=fill_noise, c=c)`: `ac.objective` for the default market,
-  otherwise `ac_sqrt.objective` (linear impact as `power = 1`, `c = eta / tau`).
-- `benchmarks(params: MarketParams | None = None, seed: int = 0, n_paths: int = 10000, buffer: pandas.DataFrame | None = None, impact: str = "linear", fill_noise: float = 0.0, c: float = SQRT_C) -> dict[str, dict]`:
+- `true_objective(params, holdings, impact="linear", fill_noise=0.0, c=SQRT_C, intraday=0.0) -> float`: exact objective
+  of a static schedule in `TrueMarket(params, impact=impact, fill_noise=fill_noise, c=c, intraday=intraday)`:
+  `ac.objective` for the default market, otherwise `ac_sqrt.objective(..., intraday=intraday)` (linear impact as
+  `power = 1`, `c = eta / tau`).
+- `benchmarks(params: MarketParams | None = None, seed: int = 0, n_paths: int = 10000, buffer: pandas.DataFrame | None = None, impact: str = "linear", fill_noise: float = 0.0, c: float = SQRT_C, intraday: float = 0.0) -> dict[str, dict]`:
   `compare` of `{"twap": StaticSchedule(twap_holdings), "ac": StaticSchedule(optimal_holdings)}`
   (also available as `benchmark_policies(params)`), plus `"ac_sqrt": StaticSchedule(ac_sqrt.optimal_holdings(params, c,
-  fill_noise))` when `impact="sqrt"`, plus, when `buffer` is given, `"plugin_ac"`, `"plugin_linear_sqrt"` and
+  fill_noise, intraday=intraday))` (the true optimum) when `impact="sqrt"`, plus, when `buffer` is given, `"plugin_ac"`, `"plugin_linear_sqrt"` and
   `"plugin_power"` (each `StaticSchedule` of that plug-in's `"holdings"`), all on
-  `TrueMarket(params, seed, impact, fill_noise, c)`, so on the same CRN paths. Each entry also has `"analytic"` =
+  `TrueMarket(params, seed, impact, fill_noise, c, intraday)`, so on the same CRN paths. The plug-ins fit constant
+  parameters and ignore `intraday`. Each entry also has `"analytic"` =
   `true_objective` of its schedule (the true-parameter `ac.objective` with the defaults), and each plug-in entry also
   has its `"estimates"` and `"se"`. With the default arguments the `twap`, `ac` and `plugin_ac` entries are unchanged.
 - `decompose(c_dream, c_real, optimum) -> {"total": float, "world_model": float, "optimiser": float}`.
