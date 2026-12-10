@@ -225,15 +225,23 @@ def plugin_power(buffer: pd.DataFrame, params: MarketParams | None = None) -> di
 
 
 def true_objective(
-    params: MarketParams, holdings: np.ndarray, impact: str = "linear", fill_noise: float = 0.0, c: float = SQRT_C
+    params: MarketParams,
+    holdings: np.ndarray,
+    impact: str = "linear",
+    fill_noise: float = 0.0,
+    c: float = SQRT_C,
+    intraday: float = 0.0,
 ) -> float:
-    """Exact objective of a static schedule in TrueMarket(params, impact=impact, fill_noise=fill_noise, c=c):
-    ac.objective for the default linear market, else ac_sqrt.objective (linear impact as power 1, c = eta / tau)."""
+    """Exact objective of a static schedule in TrueMarket(params, impact=impact, fill_noise=fill_noise, c=c,
+    intraday=intraday): ac.objective for the default linear market, else ac_sqrt.objective (linear impact as power 1,
+    c = eta / tau)."""
     if impact == "linear":
-        if fill_noise == 0.0:
+        if fill_noise == 0.0 and intraday == 0.0:
             return ac.objective(params, holdings)
-        return ac_sqrt.objective(params, holdings, c=params.eta / params.tau, fill_noise=fill_noise, power=1.0)
-    return ac_sqrt.objective(params, holdings, c=c, fill_noise=fill_noise)
+        return ac_sqrt.objective(
+            params, holdings, c=params.eta / params.tau, fill_noise=fill_noise, power=1.0, intraday=intraday
+        )
+    return ac_sqrt.objective(params, holdings, c=c, fill_noise=fill_noise, intraday=intraday)
 
 
 def benchmarks(
@@ -244,10 +252,12 @@ def benchmarks(
     impact: str = "linear",
     fill_noise: float = 0.0,
     c: float = SQRT_C,
+    intraday: float = 0.0,
 ) -> dict[str, dict]:
     """TWAP, AC optimum, (sqrt market) the ac_sqrt numerical optimum and (given a buffer) the plug-ins plugin_ac,
     plugin_linear_sqrt and plugin_power, evaluated on TrueMarket(params, seed, impact, fill_noise, c) with common
-    random numbers.
+    random numbers. `intraday` sets the true market's volume profile; the plug-ins fit constant parameters, so they
+    ignore it.
 
     Every entry carries "analytic", the exact true-market objective of its schedule (`true_objective`). Plug-in
     entries also carry their "estimates" and "se".
@@ -255,15 +265,15 @@ def benchmarks(
     p = params if params is not None else MarketParams()
     policies = benchmark_policies(p)
     if impact == "sqrt":
-        policies["ac_sqrt"] = StaticSchedule(p, ac_sqrt.optimal_holdings(p, c=c, fill_noise=fill_noise))
+        policies["ac_sqrt"] = StaticSchedule(p, ac_sqrt.optimal_holdings(p, c=c, fill_noise=fill_noise, intraday=intraday))
     plugs = {}
     if buffer is not None:
         plugs = {"plugin_ac": plugin_ac(buffer, p), "plugin_linear_sqrt": plugin_linear_sqrt(buffer, p),
                  "plugin_power": plugin_power(buffer, p)}
         policies |= {name: StaticSchedule(p, plug["holdings"]) for name, plug in plugs.items()}
-    res = compare(policies, lambda: TrueMarket(p, seed=seed, impact=impact, fill_noise=fill_noise, c=c), n_paths)
+    res = compare(policies, lambda: TrueMarket(p, seed=seed, impact=impact, fill_noise=fill_noise, c=c, intraday=intraday), n_paths)
     for name, pol in policies.items():
-        res[name]["analytic"] = true_objective(p, pol.holdings, impact, fill_noise, c)
+        res[name]["analytic"] = true_objective(p, pol.holdings, impact, fill_noise, c, intraday)
     for name, plug in plugs.items():
         res[name] |= {"estimates": plug["estimates"], "se": plug["se"]}
     return res

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from market import SQRT_C, SQRT_FILL_NOISE, MarketParams, TrueMarket, fill_noise_rng, sqrt_market
+from market import SQRT_C, SQRT_FILL_NOISE, MarketParams, TrueMarket, fill_noise_rng, sqrt_market, volume_profile
 
 
 def test_reset_obs():
@@ -173,3 +173,37 @@ def test_sqrt_market_helper_and_validation():
         TrueMarket(impact="sqrt", fill_noise=-0.1)
     with pytest.raises(ValueError):
         TrueMarket(impact="sqrt", c=0.0)
+
+
+def test_volume_profile():
+    np.testing.assert_array_equal(volume_profile(20), np.ones(20))
+    v = volume_profile(20, 2.0)
+    k = np.arange(1, 21)
+    raw = 1 + 2.0 * ((k - 10.5) / 9.5) ** 2
+    np.testing.assert_allclose(v, raw / raw.mean(), rtol=1e-15)
+    assert v.mean() == pytest.approx(1.0) and np.allclose(v, v[::-1]) and v[0] > 1 > v[9]
+    with pytest.raises(ValueError):
+        TrueMarket(intraday=-1.0)
+
+
+def test_intraday_zero_is_unchanged():
+    for kw in ({}, {"impact": "sqrt", "fill_noise": SQRT_FILL_NOISE}):
+        a, b = TrueMarket(seed=3, **kw), TrueMarket(seed=3, **kw, intraday=0.0)
+        for k in range(MarketParams().N):
+            ra, rb = a.step(3000.0 + 100 * k), b.step(3000.0 + 100 * k)
+            assert ra[1] == rb[1] and ra[3]["dS"] == rb[3]["dS"]
+
+
+@pytest.mark.parametrize("impact", ["sqrt", "linear"])
+def test_intraday_impact_uses_participation(impact):
+    p = MarketParams(sigma=0.0)
+    V = volume_profile(p.N, 2.0)
+    m = TrueMarket(p, seed=0, impact=impact, intraday=2.0)
+    m.reset(x_frac=0.5, steps_left=5)  # mid-day: steps 16..20 use V_16..V_20
+    S = p.S0
+    for k in range(p.N - 4, p.N + 1):
+        _, fill, _, info = m.step(4000.0)
+        n = info["n_shares"]
+        imp = SQRT_C * np.sqrt(n / V[k - 1]) if impact == "sqrt" else p.eta * n / p.tau / V[k - 1]
+        assert info["step"] == k and fill == pytest.approx(S - imp, rel=1e-14)
+        S = info["S"]

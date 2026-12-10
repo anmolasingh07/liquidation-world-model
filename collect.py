@@ -13,6 +13,8 @@ from market import SQRT_FILL_NOISE, MarketParams, TrueMarket
 
 BUFFER_PATH = Path("data/buffer.parquet")
 SQRT_BUFFER_PATH = Path("data/buffer_sqrt.parquet")
+SQRT_BUFFER_INTRADAY = 2.0  # buffer_sqrt volume profile, see market.volume_profile
+SQRT_BUFFER_MAX_FRAC = 0.35  # buffer_sqrt RandomPolicy cap, fraction of X
 
 SCHEMA = {
     "episode_id": "int64",
@@ -134,24 +136,34 @@ def main(
     max_steps: int = 2,
     impact: str = "linear",
     fill_noise: float = 0.0,
+    intraday: float = 0.0,
+    max_frac: float = 0.10,
 ) -> pd.DataFrame:
     """Write a fresh buffer of exactly `n_rows` random-policy rows, replacing any existing one. Each episode starts
     from `random_starts` (inventory fraction in (0, 1], steps left in [1, N]) and records at most `max_steps` steps;
-    the forced sale only happens if the episode reaches the last step within them. `impact` and `fill_noise` select
-    the TrueMarket (defaults: the linear market)."""
+    the forced sale only happens if the episode reaches the last step within them. `impact`, `fill_noise` and
+    `intraday` select the TrueMarket (defaults: the linear market); `max_frac` is the RandomPolicy trade cap."""
     params = MarketParams()
     policy_seed, market_seed, start_seed = (int(s) for s in np.random.SeedSequence(seed).generate_state(3))
     starts = random_starts(n_rows, params, start_seed, max_steps=max_steps)
-    policy = RandomPolicy(params, seed=policy_seed)
-    market = TrueMarket(params, seed=market_seed, impact=impact, fill_noise=fill_noise)
+    policy = RandomPolicy(params, seed=policy_seed, max_frac=max_frac)
+    market = TrueMarket(params, seed=market_seed, impact=impact, fill_noise=fill_noise, intraday=intraday)
     df = rollout(policy, market, len(starts), "random", starts=starts, max_steps=max_steps)
     _write(df, Path(path))
     return df
 
 
-def main_sqrt(n_rows: int = 500_000, path: str | os.PathLike = SQRT_BUFFER_PATH, seed: int = 0, max_steps: int = 2) -> pd.DataFrame:
-    """`main` in the square-root market (`impact="sqrt"`, `fill_noise=SQRT_FILL_NOISE`), written to data/buffer_sqrt.parquet."""
-    return main(n_rows, path, seed, max_steps, impact="sqrt", fill_noise=SQRT_FILL_NOISE)
+def main_sqrt(
+    n_rows: int = 500_000,
+    path: str | os.PathLike = SQRT_BUFFER_PATH,
+    seed: int = 0,
+    max_steps: int = 2,
+    intraday: float = SQRT_BUFFER_INTRADAY,
+    max_frac: float = SQRT_BUFFER_MAX_FRAC,
+) -> pd.DataFrame:
+    """`main` in the square-root market (`impact="sqrt"`, `fill_noise=SQRT_FILL_NOISE`) with an intraday volume profile
+    and a raised trade cap (defaults intraday = 2, 35% of X), written to data/buffer_sqrt.parquet."""
+    return main(n_rows, path, seed, max_steps, impact="sqrt", fill_noise=SQRT_FILL_NOISE, intraday=intraday, max_frac=max_frac)
 
 
 def coverage(df: pd.DataFrame, params: MarketParams | None = None, bins: int = 20, max_frac: float = 0.10) -> dict:
@@ -176,8 +188,9 @@ if __name__ == "__main__":
 
     sqrt = "--sqrt" in sys.argv[1:]
     df = main_sqrt() if sqrt else main()
-    cov = coverage(df)
+    max_frac = SQRT_BUFFER_MAX_FRAC if sqrt else 0.10
+    cov = coverage(df, max_frac=max_frac)
     print(f"wrote {cov['rows']} rows, {cov['episodes']} episodes ({cov['done_rows']} done) to "
           f"{SQRT_BUFFER_PATH if sqrt else BUFFER_PATH}")
     print(f"rows per (t_left, x_left) cell: min {cov['cell_min']}, median {cov['cell_median']:.0f}, max {cov['cell_max']}, "
-          f"{cov['cells_under_500']} cells under 500; {cov['cap_share']:.1%} of non-final steps at the 10% cap")
+          f"{cov['cells_under_500']} cells under 500; {cov['cap_share']:.1%} of non-final steps at the {max_frac:.0%} cap")
