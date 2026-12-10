@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Selling 100,000 shares before the bell</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&display=swap">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<header class="masthead">
+  <p class="kicker">liquidation-world-model, explained</p>
+  <h1>Selling 100,000 shares before the bell</h1>
+  <p class="byline">Eight short chapters. Every picture is computed from the project's own model, so you can poke at it.</p>
+</header>
+
+<main>
+
+<section class="chapter" id="ch1">
+  <h2><span class="num">1</span>The job</h2>
+  <p class="story">You are a <span class="you">trader</span> who must sell 100,000
+    <span class="term" data-tip="A share is one tiny piece of a company. People buy and sell them.">shares</span>
+    by the end of the day, and every share goes to one of the <span class="market">buyers</span> waiting in line, best price first.</p>
+  <figure class="fig" id="fig1">
+    <div class="controls">
+      <label class="slider-label" for="sell-size">Sell right now: <output id="sell-size-out">20,000</output> shares</label>
+      <input type="range" id="sell-size" min="5000" max="100000" step="5000" value="20000">
+      <div class="buttons">
+        <button type="button" id="sell-btn" class="primary">Sell</button>
+        <button type="button" id="wait-btn">Next turn</button>
+        <button type="button" id="reset-btn" class="quiet">Start over</button>
+      </div>
+    </div>
+    <div class="queue-wrap">
+      <div class="you-panel">
+        <div class="panel-title"><span class="you">You</span> <span class="muted" id="turn-out">turn 1 of 20</span></div>
+        <div class="you-bar"><div class="you-fill" id="you-fill"></div></div>
+        <div class="stats">
+          <div><span class="stat-num" id="left-out">100,000</span><span class="stat-lbl">shares left to sell</span></div>
+          <div><span class="stat-num" id="avg-out">&ndash;</span><span class="stat-lbl">your average price on the last sale</span></div>
+          <div><span class="stat-num" id="cost-out">$0</span><span class="stat-lbl"><span class="term" data-tip="Cost: how much less money you got than if every share had sold at the opening price of $100.">cost</span> so far</span></div>
+        </div>
+      </div>
+      <div class="queue-panel">
+        <div class="panel-title"><span class="market">Buyers waiting in line</span> <span class="muted">each row: 5,000 shares</span></div>
+        <ol class="queue" id="queue" aria-label="Buyers in line, best price first"></ol>
+      </div>
+    </div>
+    <p class="status" id="ch1-status" aria-live="polite"></p>
+  </figure>
+  <p class="notice"><strong>Notice:</strong> a big sale eats deep into the line, so the last buyers pay much less, and even after the line refills next turn the starting price stays a little lower.</p>
+</section>
+
+<section class="chapter" id="ch2">
+  <h2><span class="num">2</span>Tug of war</h2>
+  <p class="story">Selling fast eats deep into the line of buyers, but selling slowly leaves your shares out in the open while the price
+    <span class="term" data-tip="The price jiggles up and down by itself all day. Nobody knows which way it will go next.">wobbles</span>, so two costs pull in opposite directions.</p>
+  <figure class="fig" id="fig2">
+    <div class="controls">
+      <label class="slider-label" for="speed">How fast do I sell? Finish in <output id="speed-out">20 turns</output></label>
+      <div class="range-row">
+        <span class="end">slowly</span>
+        <input type="range" id="speed" min="1" max="20" step="1" value="20">
+        <span class="end">all at once</span>
+      </div>
+    </div>
+    <div class="readouts" aria-live="polite">
+      <div><span class="key key-market"></span><span class="stat-num" id="impact-out"></span><span class="stat-lbl"><span class="term" data-tip="Impact cost: the money you lose because your own selling pushes the price down.">impact cost</span></span></div>
+      <div><span class="key key-market dashed"></span><span class="stat-num" id="risk-out"></span><span class="stat-lbl"><span class="term" data-tip="Wobble risk: how far the price might drift against you while you still hold shares, turned into dollars by how nervous you are (chapter 3).">wobble risk</span></span></div>
+      <div><span class="key key-ink"></span><span class="stat-num" id="total-out"></span><span class="stat-lbl">total, what you care about</span></div>
+    </div>
+    <div class="chart-box"><canvas id="chart2" aria-label="Impact cost, wobble risk and their sum against selling speed"></canvas></div>
+  </figure>
+  <p class="notice" id="ch2-notice"></p>
+</section>
+
+<section class="chapter" id="ch3">
+  <h2><span class="num">3</span>The perfect plan</h2>
+  <p class="story">In 2000 two mathematicians, Almgren and Chriss, worked out the best possible plan for this exact game, and it depends on just one thing: how
+    <span class="term" data-tip="Nervousness (the letter lambda, &lambda;) says how much you hate not knowing your final result. Zero means you only care about the average.">nervous</span> you are.</p>
+  <figure class="fig" id="fig3">
+    <div class="controls">
+      <label class="slider-label" for="lam">How nervous are you? <output id="lam-out"></output></label>
+      <div class="range-row">
+        <span class="end">calm</span>
+        <input type="range" id="lam" min="0" max="100" step="1" value="67">
+        <span class="end">very nervous</span>
+      </div>
+    </div>
+    <div class="readouts" aria-live="polite">
+      <div><span class="key key-you"></span><span class="stat-num" id="first-out"></span><span class="stat-lbl">sold in the first turn by the <span class="you">perfect plan</span></span></div>
+      <div><span class="key key-ink dashed"></span><span class="stat-num" id="first-even-out"></span><span class="stat-lbl">sold in the first turn by even selling</span></div>
+      <div><span class="key key-none"></span><span class="stat-num" id="saving-out"></span><span class="stat-lbl">the perfect plan saves you, in total</span></div>
+    </div>
+    <div class="chart-box"><canvas id="chart3" aria-label="Shares still held each turn, perfect plan against even selling"></canvas></div>
+  </figure>
+  <p class="notice"><strong>Notice:</strong> the more nervous you are, the more the curve bends toward selling early; slide all the way to calm and it straightens into even selling.</p>
+</section>
+
+<section class="chapter" id="ch4">
+  <h2><span class="num">4</span>The apprentice</h2>
+  <p class="story">Now pretend nobody told us the market's rules: a computer
+    <span class="term" data-tip="Apprentice: here, a small neural network, a program that learns a pattern by looking at lots of examples.">apprentice</span>
+    watches thousands of practice days where sales of random sizes were made, and draws the line it thinks explains them.</p>
+  <figure class="fig" id="fig4">
+    <p class="placeholder-tag" hidden></p>
+    <div class="controls">
+      <div class="seg" role="group" aria-label="Which price drop to show">
+        <button type="button" class="on" data-view="fill">the price you got</button>
+        <button type="button" data-view="next">the next price</button>
+      </div>
+    </div>
+    <div class="readouts legend">
+      <div><span class="key key-dot"></span><span class="stat-lbl">one past trade by the <span class="market">market</span>'s rules</span></div>
+      <div><span class="key key-ink"></span><span class="stat-lbl">the apprentice's line</span></div>
+      <div><span class="key key-zone"></span><span class="stat-lbl">never tried: bigger than any practice trade</span></div>
+    </div>
+    <div class="chart-box"><canvas id="chart4" aria-label="Past trades: trade size against price drop, with the learned line"></canvas></div>
+  </figure>
+  <p class="notice" id="ch4-notice"></p>
+</section>
+
+<section class="chapter" id="ch5">
+  <h2><span class="num">5</span>The dream</h2>
+  <p class="story">With its line the apprentice can now dream up whole new trading days, but for sales bigger than it ever saw, the dream is pure guesswork.</p>
+  <figure class="fig" id="fig5">
+    <p class="placeholder-tag" hidden></p>
+    <div class="controls">
+      <div class="seg" role="group" aria-label="Which price drop to show">
+        <button type="button" class="on" data-view="fill">the price you got</button>
+        <button type="button" data-view="next">the next price</button>
+      </div>
+      <label class="slider-label" for="size5">Sell <output id="size5-out"></output> of your shares in one turn</label>
+      <input type="range" id="size5" min="0" max="50" step="1" value="30">
+    </div>
+    <div class="readouts" aria-live="polite">
+      <div><span class="key key-market dashed"></span><span class="stat-num" id="true5-out"></span><span class="stat-lbl">drop per share in the real <span class="market">market</span></span></div>
+      <div><span class="key key-ink"></span><span class="stat-num" id="dream5-out"></span><span class="stat-lbl">drop per share in the dream</span></div>
+      <div><span class="key key-none"></span><span class="stat-num" id="off5-out"></span><span class="stat-lbl">how far off the dream is</span></div>
+    </div>
+    <div class="chart-box"><canvas id="chart5" aria-label="Learned against true price drop for trades up to half of all shares"></canvas></div>
+  </figure>
+  <p class="notice" id="ch5-notice"></p>
+  <aside class="card" id="card5">
+    <p class="placeholder-tag" hidden></p>
+    <h3>What the apprentice learned</h3>
+    <p class="card-key"><span class="mk mk-true"></span>real <span class="market">market</span> <span class="mk mk-range"></span>what the apprentice learned, with its
+      <span class="term" data-tip="Range across the 5 apprentices: the lowest and highest answer among the five apprentices trained on the same trades.">range across the 5 apprentices</span></p>
+    <div class="strips" id="learned5"></div>
+    <p class="card-why" id="why5"></p>
+  </aside>
+</section>
+
+<section class="chapter" id="ch6">
+  <h2><span class="num">6</span>Practising in the dream</h2>
+  <p class="story">A robot <span class="you">trader</span> practises thousands of days inside a
+    <span class="term" data-tip="Wobble dial dream: the dial changes how much prices wobble in the dream. Turned down, the dream market is calmer than the real one, so holding shares looks safe and the trader sells too late. Turned up, it is wilder, so the trader sells too early.">wobble dial dream</span>, a
+    <span class="term" data-tip="Doubt dial dream: prices wobble realistically. Each dream day follows one of the five apprentices, picked at random, and the dial exaggerates how much that apprentice disagrees with the others about how the market works.">doubt dial dream</span> or a dream with a
+    <span class="term" data-tip="Penalty: the robot pays extra in the dream for sales where the apprentices disagree; its strength is called beta.">penalty</span>
+    for guessing, and then we see what it really pays in the real market.</p>
+  <figure class="fig" id="fig6">
+    <p class="placeholder-tag" hidden></p>
+    <div class="controls">
+      <div class="seg modes" role="group" aria-label="Kind of dream"></div>
+    </div>
+    <div class="controls">
+      <span class="ctl-label item-label">Wobble dial</span>
+      <div class="seg items" role="group" aria-label="Robot"></div>
+    </div>
+    <div class="readouts four" aria-live="polite">
+      <div><span class="key key-box dream"></span><span class="stat-num" id="dream6-out"></span><span class="stat-lbl">what the dream said it would cost</span></div>
+      <div><span class="key key-box real"></span><span class="stat-num" id="real6-out"></span><span class="stat-lbl">what the real <span class="market">market</span> charged</span></div>
+      <div><span class="key key-box range"></span><span class="stat-num" id="range6-out"></span><span class="stat-lbl"><span class="term" data-tip="range across 5 practice runs">range across 5 practice runs</span></span></div>
+      <div><span class="key key-ink dashed"></span><span class="stat-num" id="opt6-out"></span><span class="stat-lbl">the perfect plan, for comparison</span></div>
+    </div>
+    <div class="chart-box"><canvas id="chart6" aria-label="Dream score against real score for each robot"></canvas></div>
+    <h3 class="fig-sub">Shares still held during the day by the selected trader</h3>
+    <div class="readouts legend">
+      <div><span class="key key-you"></span><span class="stat-lbl">the selected <span class="you">trader</span></span></div>
+      <div><span class="key key-ink dashed"></span><span class="stat-lbl">the perfect plan</span></div>
+      <div><span class="key key-box band"></span><span class="stat-lbl"><span class="term" data-tip="range across 5 practice runs">range across 5 practice runs</span></span></div>
+    </div>
+    <p class="annot" id="annot6"></p>
+    <div class="chart-box short"><canvas id="chart6b" aria-label="Shares still held by the selected trader against the perfect plan"></canvas></div>
+  </figure>
+  <p class="notice" id="ch6-notice"></p>
+  <div class="steps-box" id="steps6">
+    <h3>Why the calmest wobble dial trader did so badly</h3>
+    <ol class="steps">
+      <li id="step6a"></li>
+      <li id="step6b"></li>
+    </ol>
+  </div>
+</section>
+
+<section class="chapter" id="ch7">
+  <h2><span class="num">7</span>Scoreboard</h2>
+  <p class="story">Last, we split how far each dream-trained robot lands from the perfect plan into two parts: the dream's fault and the practice's fault.</p>
+  <figure class="fig" id="fig7">
+    <p class="placeholder-tag" hidden></p>
+    <div class="controls">
+      <div class="seg modes" role="group" aria-label="Kind of dream"></div>
+    </div>
+    <div class="controls">
+      <span class="ctl-label item-label">Wobble dial</span>
+      <div class="seg items" role="group" aria-label="Robot"></div>
+    </div>
+    <div class="readouts four" aria-live="polite">
+      <div><span class="key key-box wm"></span><span class="stat-num" id="wm7-out"></span><span class="stat-lbl"><span class="term" data-tip="The dream's fault: how much more the dream-trained robot pays than a robot that practised in the real market.">the dream's fault</span></span></div>
+      <div><span class="key key-box opt"></span><span class="stat-num" id="opt7-out"></span><span class="stat-lbl"><span class="term" data-tip="The practice's fault: how much more even the real-market robot pays than the perfect plan, because practice is never perfect.">the practice's fault</span></span></div>
+      <div><span class="key key-none"></span><span class="stat-num" id="tot7-out"></span><span class="stat-lbl">total gap to the perfect plan</span></div>
+      <div><span class="key key-box range"></span><span class="stat-num" id="range7-out"></span><span class="stat-lbl"><span class="term" data-tip="range across 5 practice runs">range across 5 practice runs</span></span></div>
+    </div>
+    <div class="chart-box short"><canvas id="chart7" aria-label="Gap to the perfect plan split into the dream's fault and the practice's fault"></canvas></div>
+  </figure>
+  <p class="notice" id="ch7-notice"></p>
+  <aside class="card" id="unknowns7">
+    <p class="placeholder-tag" hidden></p>
+    <h3>Honest unknowns</h3>
+    <p class="card-key"><span class="mk mk-ref"></span>the perfect plan <span class="mk mk-range"></span>real cost, with its
+      <span class="term" data-tip="range across 5 practice runs">range across 5 practice runs</span></p>
+    <p id="loop7-txt"></p>
+    <div class="strips" id="loop7"></div>
+    <p id="all7-txt"></p>
+    <div class="strips" id="all7"></div>
+  </aside>
+</section>
+
+<section class="chapter" id="ch8">
+  <h2><span class="num">8</span>What we learned</h2>
+  <div class="takeaways">
+    <h3>What a world model is</h3>
+    <p>A world model is a computer's own copy of how something works, learned only by watching it. Once it has one, it can practise inside that copy, a dream, as often as it likes without paying for mistakes.</p>
+    <h3>What this one proved</h3>
+    <p id="proved8"></p>
+    <div id="second8">
+      <h3>What the second try showed</h3>
+      <p id="second8a"></p>
+      <p id="second8b"></p>
+    </div>
+    <h3>Why it can't trade a real market yet</h3>
+    <p>The apprentice learned how much selling pushes the price down by watching big sales, and in a real market the only way to see your own price push is to place big orders yourself. Only large firms place orders that big, so for everyone else the trades this dream needs to learn from do not exist.</p>
+  </div>
+</section>
+
+</main>
+
+<div id="tip" role="tooltip" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"
+        integrity="sha384-9nhczxUqK87bcKHh20fSQcTGD4qq5GhayNYSYWqwBkINBhOfQLg/P5HG5lF1urn4" crossorigin="anonymous"></script>
+<script src="js/ac.js"></script>
+<script src="js/placeholder.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
