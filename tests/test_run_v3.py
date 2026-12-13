@@ -212,3 +212,22 @@ def test_write_markdown_and_plots(tmp_path):
     assert md.startswith("# v3 results\n\n## Headline\n")
     headline_section = md.split("## Setup")[0]
     assert re.search(r"\d", headline_section.replace("v3", "")) is None
+
+
+def test_ctrl_job_cache_checks_n_eval(tmp_path):
+    (tmp_path / "controllers").mkdir()
+    spec = run_v3.c_real_spec(0, G=1)
+    prev_out = run_v3.OUT
+    try:
+        r1 = run_v3.ctrl_job(spec, str(tmp_path), n_eval=10)
+        assert r1["n_eval"] == 10
+        # Same n_eval hits cache
+        r1_cached = run_v3.ctrl_job(spec, str(tmp_path), n_eval=10)
+        assert r1_cached["real"]["objective"] == r1["real"]["objective"]
+        # Different n_eval recomputes with the new path count
+        r2 = run_v3.ctrl_job(spec, str(tmp_path), n_eval=50)
+        assert r2["n_eval"] == 50
+        assert r2["real"]["objective"] != r1["real"]["objective"]
+    finally:
+        run_v3.set_out(str(prev_out))
+

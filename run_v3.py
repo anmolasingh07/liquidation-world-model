@@ -105,7 +105,7 @@ def ctrl_job(spec: dict, out: str, n_eval: int = N_EVAL) -> dict:
     torch.set_num_threads(1)
     set_out(out)
     cache = CTRLS / f"{spec['name']}.json"
-    if cache.exists() and (cached := json.loads(cache.read_text()))["spec"] == spec:
+    if cache.exists() and (cached := json.loads(cache.read_text()))["spec"] == spec and cached.get("n_eval") == n_eval:
         return cached
     t0 = time.time()
     if spec["market"] == "true":
@@ -120,6 +120,7 @@ def ctrl_job(spec: dict, out: str, n_eval: int = N_EVAL) -> dict:
     identical = bool(np.allclose(holdings, holdings[0]))
     res = {
         "spec": spec,
+        "n_eval": n_eval,
         "theta": ctrl.theta.tolist(),
         "final_best_fitness": history[-1],
         "real": real,
