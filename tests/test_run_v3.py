@@ -77,7 +77,7 @@ def test_qualitative_verdict_has_no_numbers():
     assert "indistinguishable from zero" in text
 
 
-@pytest.mark.parametrize("bad_dir", ["results", "results_v2", "site"])
+@pytest.mark.parametrize("bad_dir", ["results", "results_v2", "site", "results/smoke", "results_v2/smoke", "site/smoke"])
 def test_cli_refuses_protected_dirs(bad_dir):
     proc = subprocess.run(
         [sys.executable, "run_v3.py", "--out", bad_dir, "--report-only"],

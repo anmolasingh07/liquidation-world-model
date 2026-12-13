@@ -697,8 +697,9 @@ def main() -> None:
     ap.add_argument("--report-only", action="store_true", help="rebuild results.md and plots from results.json")
     args = ap.parse_args()
     forbidden = {Path(d).resolve() for d in ("results", "results_v2", "site")}
-    if Path(args.out).resolve() in forbidden:
-        ap.error("--out must not be results/, results_v2/ or site/")
+    out_resolved = Path(args.out).resolve()
+    if any(out_resolved.is_relative_to(d) for d in forbidden):
+        ap.error("--out must not be inside results/, results_v2/ or site/")
     set_out(args.out)
     if args.report_only:
         R = json.loads((OUT / "results.json").read_text())
