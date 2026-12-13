@@ -116,10 +116,11 @@ def test_epistemic_mode_uses_one_member_per_episode_and_learned_variance(ens):
         DreamMarket(ens.members[0], 1.0, mode="epistemic")
 
 
-def test_batch_sqrt_market_matches_true_market_exactly(thetas):
-    kw = {"impact": "sqrt", "fill_noise": SQRT_FILL_NOISE}
+@pytest.mark.parametrize("impact,intraday", [("sqrt", 0.0), ("sqrt", 2.0), ("linear", 2.0)])
+def test_batch_sqrt_market_matches_true_market_exactly(thetas, impact, intraday):
+    kw = {"impact": impact, "fill_noise": SQRT_FILL_NOISE, "intraday": intraday}
     batch = TrueMarket(P, seed=7, **kw).batch(C, R)
-    assert (batch.impact, batch.fill_noise) == ("sqrt", SQRT_FILL_NOISE)
+    assert (batch.impact, batch.fill_noise, batch.intraday) == (impact, SQRT_FILL_NOISE, intraday)
     costs = batch_rollout(ControllerBatch(thetas, R, X=P.X), batch)[1]
     np.testing.assert_allclose(costs, unbatched_costs(thetas, lambda: TrueMarket(P, seed=7, **kw)), rtol=RTOL)
     h = np.linspace(P.X, 0.0, P.N + 1)

@@ -292,3 +292,17 @@ def test_plugin_power_rejects_constant_trade_sizes():
     })
     with pytest.raises(ValueError, match="varying n_shares"):
         plugin_power(buf, p)
+
+
+def test_benchmarks_intraday(sqrt_buffer):
+    b = benchmarks(P, seed=0, n_paths=1000, buffer=sqrt_buffer, impact="sqrt", fill_noise=SQRT_FILL_NOISE, intraday=2.0)
+    opt = ac_sqrt.optimise(P, intraday=2.0)
+    assert b["ac_sqrt"]["analytic"] == pytest.approx(opt["objective"])
+    for name in b:
+        h = b[name]
+        assert b[name]["analytic"] >= opt["objective"] - 1e-6, name
+    tw = ac.twap_holdings(P)
+    assert b["twap"]["analytic"] == pytest.approx(ac_sqrt.objective(P, tw, intraday=2.0))
+    assert true_objective(P, tw, "linear", 0.0, intraday=2.0) == pytest.approx(
+        ac_sqrt.objective(P, tw, c=P.eta / P.tau, fill_noise=0.0, power=1.0, intraday=2.0))
+    assert true_objective(P, tw, "linear", 0.0, intraday=0.0) == ac.objective(P, tw)

@@ -129,3 +129,70 @@ def test_optimise_escapes_twap_stationary_point_in_nonconvex_case():
     assert out["success"]
     assert out["objective"] <= ac_sqrt.objective(p, sale) * (1 + 1e-9)
     assert out["objective"] < ac_sqrt.objective(p, ac.twap_holdings(p))
+
+
+A = 2.0
+
+
+@pytest.fixture(scope="module")
+def mc_intraday():
+    out = {}
+    for name, h in schedules().items():
+        m = BatchTrueMarket(P, seed=13, n_rollouts=N_PATHS, impact="sqrt", fill_noise=SQRT_FILL_NOISE, intraday=A)
+        out[name] = batch_rollout(StaticBatch(h), m)[1]
+    h = ac_sqrt.optimal_holdings(P, intraday=A)
+    m = BatchTrueMarket(P, seed=13, n_rollouts=N_PATHS, impact="sqrt", fill_noise=SQRT_FILL_NOISE, intraday=A)
+    out["intraday_opt"] = (h, batch_rollout(StaticBatch(h), m)[1])
+    return out
+
+
+@pytest.mark.parametrize("name", list(schedules()) + ["intraday_opt"])
+def test_intraday_monte_carlo_matches_exact_moments_within_4_se(mc_intraday, name):
+    if name == "intraday_opt":
+        h, costs = mc_intraday[name]
+    else:
+        h, costs = schedules()[name], mc_intraday[name]
+    n = len(costs)
+    mean, var = ac_sqrt.expected_cost(P, h, intraday=A), ac_sqrt.cost_variance(P, h)
+    d2 = (costs - costs.mean()) ** 2
+    s2 = costs.var(ddof=1)
+    assert abs(costs.mean() - mean) < 4 * np.sqrt(s2 / n)
+    assert abs(s2 - var) < 4 * np.sqrt(np.mean((d2 - d2.mean()) ** 2) / n)
+
+
+def test_intraday_formula_and_optimum():
+    from market import volume_profile
+
+    h = schedules()["back_loaded"]
+    n, x = ac.trades(h), h[1:]
+    V = volume_profile(P.N, A)
+    assert ac_sqrt.expected_cost(P, h, intraday=A) == pytest.approx(
+        P.gamma * np.sum(n * x) + SQRT_C * np.sum(n**1.5 / np.sqrt(V)))
+    assert ac_sqrt.expected_cost(P, h, intraday=0.0) == ac_sqrt.expected_cost(P, h)
+    out = ac_sqrt.optimise(P, intraday=A)
+    assert out["success"] and out["objective"] == ac_sqrt.objective(P, out["holdings"], intraday=A)
+    for other in (ac_sqrt.optimal_holdings(P), ac.optimal_holdings(P), ac.twap_holdings(P)):
+        assert out["objective"] < ac_sqrt.objective(P, other, intraday=A)
+    # trades more where volume is high: the last trade is larger than in the flat-volume optimum
+    assert ac.trades(out["holdings"])[-1] > ac.trades(ac_sqrt.optimal_holdings(P))[-1]
+    # local optimality: moving shares between any two trades does not lower the objective
+    n = ac.trades(out["holdings"])
+    for i in range(P.N):
+        for j in range(P.N):
+            if i != j:
+                m = n.copy()
+                d = min(10.0, m[j])
+                m[i] += d
+                m[j] -= d
+                h = np.r_[P.X, P.X - np.cumsum(m)]
+                h[-1] = 0.0
+                assert ac_sqrt.objective(P, h, intraday=A) >= out["objective"] - 1e-6
+
+
+def test_intraday_optimum_finds_mid_day_single_sale():
+    # intraday < 0 peaks volume mid-day; with strong permanent impact the best sale is all in one later period.
+    p = MarketParams(gamma=1e-5)
+    singles = [np.concatenate([np.full(j + 1, p.X), np.zeros(p.N - j)]) for j in range(p.N)]
+    best = min(ac_sqrt.objective(p, x, intraday=-0.5) for x in singles)
+    out = ac_sqrt.optimise(p, intraday=-0.5)
+    assert out["success"] and out["objective"] <= best * (1 + 1e-9)
