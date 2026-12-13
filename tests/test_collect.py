@@ -192,7 +192,7 @@ def test_failed_write_keeps_old_buffer(buffer, monkeypatch):
 
 
 def test_main_sqrt_same_design_as_main(tmp_path):
-    lin = main(n_rows=2000, path=tmp_path / "lin.parquet", seed=0, max_frac=0.35, sizing="uniform")
+    lin = main(n_rows=2000, path=tmp_path / "lin.parquet", seed=0, max_frac=0.45, sizing="uniform")
     sq = main_sqrt(n_rows=2000, path=tmp_path / "sqrt.parquet", seed=0)
     pd.testing.assert_frame_equal(sq, pd.read_parquet(tmp_path / "sqrt.parquet").astype(SCHEMA))
     assert len(sq) == 2000 and (sq["source"] == "random").all()
@@ -203,12 +203,12 @@ def test_main_sqrt_same_design_as_main(tmp_path):
     noise = (sq["fill_price"] - (S_prev - SQRT_C * np.sqrt(sq["n_shares"] / V))) / SQRT_FILL_NOISE
     assert abs(noise.mean()) < 4 / np.sqrt(len(sq)) and noise.std() == pytest.approx(1.0, abs=0.08)
     live = sq.loc[~sq["done"], "n_shares"]
-    assert live.max() <= 0.35 * MarketParams().X + 1e-9 and live.max() > 0.10 * MarketParams().X
+    assert live.max() <= 0.45 * MarketParams().X + 1e-9 and live.max() > 0.35 * MarketParams().X
     # the defaults are the 10%-cap linear buffer
     pd.testing.assert_frame_equal(main(n_rows=2000, path=tmp_path / "d.parquet", seed=0),
                                   main(n_rows=2000, path=tmp_path / "e.parquet", seed=0, intraday=0.0, max_frac=0.10))
-    cov = coverage(sq, max_frac=0.35)
-    assert cov["cap_share"] == pytest.approx(np.isclose(live, 0.35 * MarketParams().X).mean())
+    cov = coverage(sq, max_frac=0.45)
+    assert cov["cap_share"] == pytest.approx(np.isclose(live, 0.45 * MarketParams().X).mean())
     # uniform sizing: large trades at the open too
     assert cov["big_trade_rows"][-1] > 0
 

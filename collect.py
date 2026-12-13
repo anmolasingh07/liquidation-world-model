@@ -14,7 +14,7 @@ from market import SQRT_FILL_NOISE, MarketParams, TrueMarket
 BUFFER_PATH = Path("data/buffer.parquet")
 SQRT_BUFFER_PATH = Path("data/buffer_sqrt.parquet")
 SQRT_BUFFER_INTRADAY = 2.0  # buffer_sqrt volume profile, see market.volume_profile
-SQRT_BUFFER_MAX_FRAC = 0.35  # buffer_sqrt RandomPolicy cap, fraction of X
+SQRT_BUFFER_MAX_FRAC = 0.45  # buffer_sqrt RandomPolicy cap, fraction of X
 SQRT_BUFFER_SIZING = "uniform"  # buffer_sqrt RandomPolicy trade sizes, independent of steps left
 SIZINGS = ("pace", "uniform")
 
@@ -172,7 +172,7 @@ def main_sqrt(
     sizing: str = SQRT_BUFFER_SIZING,
 ) -> pd.DataFrame:
     """`main` in the square-root market (`impact="sqrt"`, `fill_noise=SQRT_FILL_NOISE`) with an intraday volume profile
-    and trade sizes `U(0, min(x_left, 0.35 * X))` at every step (defaults intraday = 2, 35% of X, uniform sizing),
+    and trade sizes `U(0, min(x_left, 0.45 * X))` at every step (defaults intraday = 2, 45% of X, uniform sizing),
     written to data/buffer_sqrt.parquet."""
     return main(n_rows, path, seed, max_steps, impact="sqrt", fill_noise=SQRT_FILL_NOISE, intraday=intraday,
                 max_frac=max_frac, sizing=sizing)

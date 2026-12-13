@@ -201,9 +201,9 @@ The obs after the step is the next row's obs within the same episode; for a `don
   `impact` / `fill_noise` / `intraday` select the `TrueMarket`; `max_frac` / `sizing` set the `RandomPolicy`.
 - `main_sqrt(n_rows=500_000, path="data/buffer_sqrt.parquet", seed=0, max_steps=2, intraday=SQRT_BUFFER_INTRADAY,
   max_frac=SQRT_BUFFER_MAX_FRAC, sizing=SQRT_BUFFER_SIZING)` (`python collect.py --sqrt`): `main` in the sqrt market
-  (`impact="sqrt"`, `fill_noise=SQRT_FILL_NOISE`) with `SQRT_BUFFER_INTRADAY = 2.0`, `SQRT_BUFFER_MAX_FRAC = 0.35` and
-  `SQRT_BUFFER_SIZING = "uniform"`, so trades are `U(0, min(x_left, 0.35 * X))` at every time of day. Same starts and
-  price shocks as `main(seed=seed)`; trades equal `main(seed=seed, max_frac=0.35, sizing="uniform")`'s.
+  (`impact="sqrt"`, `fill_noise=SQRT_FILL_NOISE`) with `SQRT_BUFFER_INTRADAY = 2.0`, `SQRT_BUFFER_MAX_FRAC = 0.45` and
+  `SQRT_BUFFER_SIZING = "uniform"`, so trades are `U(0, min(x_left, 0.45 * X))` at every time of day. Same starts and
+  price shocks as `main(seed=seed)`; trades equal `main(seed=seed, max_frac=0.45, sizing="uniform")`'s.
 - `coverage(df, params=None, bins=20, max_frac=0.10, trade_bins=20, big_frac=0.25) -> dict`: `rows`, `episodes`, `done_rows`, `cells` (an `(N, bins)`
   int array of pre-trade rows, row `steps_left - 1 = rint(t_left_frac * N) - 1`, column `floor(x_left_frac * bins)`
   clipped to `bins - 1`), `cell_min`, `cell_median`, `cell_max`, `cells_under_500` and `cap_share` (share of non-done
